@@ -135,7 +135,8 @@ Ctrl+C. Your everyday conversations will happen in T3.
 
 Use the installer for the version you want:
 
-- **This custom Windows build:** there is no installer to download right now.
+- **This custom Windows build:** no installer is offered; the
+  [README](README.md#status) explains why.
 - **The standard T3 release from Theo's project:** use the Windows installer from
   the official [T3 Code releases](https://github.com/pingdotgg/t3code/releases).
   Choose the installer matching your computer. That release does not include this
@@ -178,25 +179,6 @@ For daily use, open the T3 desktop shortcut. PowerShell and the providers' own
 desktop apps do not need to stay open. T3 starts the tools it needs. You may need
 to sign in again later if an account's authorization expires or changes.
 
-## Updating from an older version
-
-Updating over an older version of this build is tested. Installing over the regular
-T3 Code should work the same way, but I have not tested it. You do not need to
-uninstall anything.
-
-1. Close T3 Code.
-2. Download the new installer, when one is available.
-3. Double-click it. It installs over what you have.
-4. Open T3 Code. Your projects, conversations and settings are still there.
-
-**You cannot go back afterward.** The new version updates your saved conversations
-to a newer format that an older version cannot use. If you think you might want to
-go back, copy the `.t3` folder inside your user folder (`C:\Users\YourName\.t3`)
-somewhere safe before you update.
-
-If your regular T3 Code is newer than v0.1.13, do not install this build over it.
-That would be going back.
-
 ## If something does not work
 
 | What you see                                         | What to do                                                                                                                                                                                                                              |
@@ -206,7 +188,6 @@ That would be going back.
 | You signed in, but T3 says a provider is unavailable | Restart T3 and check **Settings → Providers** for its specific message. Installation and sign-in must be under the Windows account that runs T3.                                                                                        |
 | T3 reports an incompatible provider version          | Follow the version guidance in **Settings → Providers**.                                                                                                                                                                                |
 | A message says Git is missing                        | Git is a separate tool used for project history. Install [Git for Windows](https://git-scm.com/downloads/win), then restart T3.                                                                                                         |
-| Windows blocks the T3 installer                      | This installer is unsigned, so Windows warns about it. Choose **More info**, then **Run anyway**. Do not turn off Windows security.                                                                                                     |
 | The text is too small                                | Open **Settings → Appearance** and adjust Interface and Monospace/Code sizes. Those are personal preferences saved on this computer.                                                                                                    |
 
 For help, open an [issue](https://github.com/Edge358/t3code/issues) with the exact

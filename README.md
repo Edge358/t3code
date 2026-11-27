@@ -41,8 +41,15 @@ Details and reasons: [Custom changes](CUSTOM_CHANGES.md) ·
 
 - Source based on T3 Code v0.1.13. It catches up with Theo's releases from time to time.
 - Windows only, tested on one machine.
-- There is no installer to download right now.
-  [Start Here](START_HERE.md) walks you through setup.
+- **No installer.** T3 Code's
+  [trademark policy](https://github.com/pingdotgg/t3code/blob/main/TRADEMARK.md)
+  doesn't allow a custom build to be published under its name or icon, and renaming
+  every update is more than I can keep up with. You can build this version yourself
+  from the source; [Building it](CUSTOM_CHANGES.md#building-and-maintaining-the-source)
+  has the command, and it takes some comfort with the command line. If you don't
+  code, use [Theo's official app](https://github.com/pingdotgg/t3code/releases).
+- [Start Here](START_HERE.md) walks you through setting up Codex, Claude Code and
+  T3 Code on Windows.
 - Problems with this build: open an [issue](https://github.com/Edge358/t3code/issues) here.
   Problems with T3 Code itself go to [Theo's project](https://github.com/pingdotgg/t3code/issues).
 
