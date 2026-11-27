@@ -8,4 +8,13 @@ describe("cn", () => {
       "dark:before:bg-transparent dark:before:bg-composer-seam-below",
     );
   });
+
+  it("keeps the Conversation size when a caller changes only the line height", () => {
+    const markdownRoot = "text-chat-body leading-relaxed";
+
+    expect(cn(markdownRoot, "leading-(--text-sm--line-height)")).toBe(
+      "text-chat-body leading-(--text-sm--line-height)",
+    );
+    expect(cn(markdownRoot, "text-sm")).toBe("text-sm");
+  });
 });

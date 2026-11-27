@@ -9,7 +9,22 @@ import * as Sink from "effect/Sink";
 import * as Stream from "effect/Stream";
 import * as ChildProcess from "effect/process/ChildProcess";
 import * as ChildProcessSpawner from "effect/process/ChildProcessSpawner";
-import { afterEach, describe, expect, vi } from "vite-plus/test";
+import { afterEach, beforeEach, describe, expect, vi } from "vite-plus/test";
+
+// The shipped policy unless a suite sets it: upstream's tailnet coverage needs cloud services on.
+const policyOverride = vi.hoisted(() => ({ cloudServices: undefined as boolean | undefined }));
+vi.mock("@t3tools/shared/privateBuildPolicy", async (importOriginal) => {
+  const { privateBuildPolicy } =
+    await importOriginal<typeof import("@t3tools/shared/privateBuildPolicy")>();
+  return {
+    privateBuildPolicy: {
+      ...privateBuildPolicy,
+      get cloudServices() {
+        return policyOverride.cloudServices ?? privateBuildPolicy.cloudServices;
+      },
+    },
+  };
+});
 
 import * as RemoteOpenTargets from "./RemoteOpenTargets.ts";
 
@@ -60,6 +75,7 @@ const layerNet = (input: {
 }) =>
   Layer.succeed(NetService.NetService, {
     canListenOnHost: () => Effect.succeed(true),
+    probeListenOnHost: () => Effect.succeed(true),
     isPortAvailableOnLoopback: () => Effect.succeed(true),
     hasListenerOnHost: (_port, host) =>
       Effect.succeed(
@@ -109,7 +125,41 @@ const TAILSCALE_UP = { status: STATUS_UP, prefs: prefsJson({ RunSSH: false, Want
 const TAILSCALE_SSH = { status: STATUS_UP, prefs: prefsJson({ RunSSH: true, WantRunning: true }) };
 const TAILSCALE_DOWN = { status: { exitCode: 1, stdout: "" }, prefs: { exitCode: 1, stdout: "" } };
 
+describe("RemoteOpenTargets in this build", () => {
+  const layerNoTailscale = Layer.succeed(
+    ChildProcessSpawner.ChildProcessSpawner,
+    ChildProcessSpawner.make(() => Effect.die("tailscale must not run")),
+  );
+  const resolveWithoutTailscale = (sshd: { readonly ipv4: boolean; readonly ipv6: boolean }) =>
+    Effect.flatMap(RemoteOpenTargets.RemoteOpenTargets, (service) => service.resolveTargets()).pipe(
+      Effect.provideService(HostProcess.Hostname, "bb-1"),
+      Effect.provideService(HostProcess.Username, "t3-user"),
+      Effect.provide(
+        RemoteOpenTargets.layer.pipe(
+          Layer.provide(Layer.mergeAll(layerNet({ ...sshd, tailnet: true }), layerNoTailscale)),
+        ),
+      ),
+    );
+
+  it.effect("never asks Tailscale and offers no tailnet target", () =>
+    Effect.gen(function* () {
+      expect(yield* resolveWithoutTailscale({ ipv4: true, ipv6: false })).toEqual([
+        { kind: "mdns", host: "bb-1.local", username: "t3-user" },
+      ]);
+      expect(yield* resolveWithoutTailscale({ ipv4: false, ipv6: false })).toEqual([]);
+    }),
+  );
+});
+
 describe("RemoteOpenTargets", () => {
+  // Upstream's tailnet coverage; "RemoteOpenTargets in this build" covers the shipped policy.
+  beforeEach(() => {
+    policyOverride.cloudServices = true;
+  });
+  afterEach(() => {
+    policyOverride.cloudServices = undefined;
+  });
+
   it.effect("advertises nothing when no sshd accepts and Tailscale SSH is off", () =>
     Effect.gen(function* () {
       const targets = yield* resolveTargets({

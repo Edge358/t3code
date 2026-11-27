@@ -1,6 +1,7 @@
 import { type RemoteOpenTarget } from "@t3tools/contracts";
 import * as HostProcess from "@t3tools/shared/HostProcess";
 import * as NetService from "@t3tools/shared/Net";
+import { privateBuildPolicy } from "@t3tools/shared/privateBuildPolicy";
 import { readTailscaleSshEnabled, readTailscaleStatus } from "@t3tools/tailscale";
 import * as Context from "effect/Context";
 import * as Effect from "effect/Effect";
@@ -33,10 +34,14 @@ export const make = Effect.gen(function* () {
     );
     const username = yield* HostProcess.Username;
 
-    const tailscaleStatus = yield* readTailscaleStatus.pipe(
-      Effect.orElseSucceed(() => null),
-      Effect.provideService(ChildProcessSpawner.ChildProcessSpawner, spawner),
-    );
+    // With cloud services off the tailnet is no route to this machine, so Tailscale is not
+    // asked and paired clients are not handed its tailnet name.
+    const tailscaleStatus = privateBuildPolicy.cloudServices
+      ? yield* readTailscaleStatus.pipe(
+          Effect.orElseSucceed(() => null),
+          Effect.provideService(ChildProcessSpawner.ChildProcessSpawner, spawner),
+        )
+      : null;
     const magicDnsName =
       tailscaleStatus?.running === false ? null : (tailscaleStatus?.magicDnsName ?? null);
 

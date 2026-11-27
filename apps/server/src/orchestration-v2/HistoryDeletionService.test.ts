@@ -24,6 +24,7 @@ import * as SqlClient from "effect/sql/SqlClient";
 import * as ProviderSessionManager from "./ProviderSessionManager.ts";
 import * as ProviderAdapter from "@t3tools/provider-core/server/ProviderAdapter";
 import * as SqlitePersistence from "../persistence/Sqlite.ts";
+import * as ProjectionMaintenance from "./ProjectionMaintenance.ts";
 import * as ProjectionStore from "./ProjectionStore.ts";
 import * as ProviderAdapterRegistry from "./ProviderAdapterRegistry.ts";
 import * as Orchestrator from "./Orchestrator.ts";
@@ -176,6 +177,7 @@ it.effect.each([
       ),
       EffectOutbox.layer.pipe(Layer.provide(db)),
       ProjectionStore.layer.pipe(Layer.provide(db)),
+      ProjectionMaintenance.layer.pipe(Layer.provide(db)),
       ProviderReplayHarness.layerWithRegistry(
         { name: `history-delete-${scenario}` },
         ProviderAdapterRegistry.layerFromAdapters(adapters),
@@ -278,6 +280,17 @@ it.effect.each([
       });
       yield* sql`INSERT INTO mcp_app_model_context (thread_id, item_id, server, tool, text, updated_at)
         VALUES (${target}, 'item', 'server', 'tool', 'uniquedeletionphrase', '2026-11-01')`;
+      // Feedback reports and workflow steps quote the conversation outside the projection tables.
+      for (const threadId of [target, neighbor]) {
+        yield* sql`INSERT INTO agent_feedback
+          (id, thread_id, created_at, kind, subject, expected, actual, workaround, trace, source)
+          VALUES (${`feedback:${threadId}`}, ${threadId}, '2026-11-01', 'bug', 'uniquedeletionphrase',
+            'expected', 'actual', 'workaround', 'uniquedeletionphrase trace', 'agent')`;
+        yield* sql`INSERT INTO workflow_steps
+          (run_id, name, kind, status, detail, thread_id, started_at, result_json, said)
+          VALUES ('workflow-run', ${`step:${threadId}`}, 'agent', 'done', 'uniquedeletionphrase',
+            ${threadId}, '2026-11-01', '{"text":"uniquedeletionphrase"}', 'uniquedeletionphrase')`;
+      }
       assert.lengthOf(
         yield* sql`SELECT rowid FROM orchestration_v2_message_search WHERE orchestration_v2_message_search MATCH 'uniquedeletionphrase'`,
         1,
@@ -778,6 +791,45 @@ it.effect.each([
           yield* sql`SELECT * FROM orchestration_v2_projection_messages WHERE thread_id = ${target}`,
           [],
         );
+        assert.notInclude(yield* projections.getDeletionSweepThreadIds(), target);
+        assert.deepEqual(yield* sql`SELECT id FROM agent_feedback ORDER BY id`, [
+          { id: `feedback:${neighbor}` },
+        ]);
+        assert.deepEqual(
+          yield* sql`SELECT name, detail, result_json, said FROM workflow_steps ORDER BY name`,
+          [
+            {
+              name: `step:${neighbor}`,
+              detail: "uniquedeletionphrase",
+              result_json: '{"text":"uniquedeletionphrase"}',
+              said: "uniquedeletionphrase",
+            },
+            { name: `step:${target}`, detail: null, result_json: null, said: null },
+          ],
+        );
+
+        // The maintenance pass purges soft-deleted threads; one this deletion finished is left alone.
+        const tombstone = Effect.all({
+          threads: sql`SELECT * FROM orchestration_v2_projection_threads WHERE deleted_at IS NOT NULL ORDER BY thread_id`,
+          events: sql`SELECT e.* FROM orchestration_events e
+            JOIN orchestration_v2_projection_threads t ON t.thread_id = e.stream_id
+            WHERE t.deleted_at IS NOT NULL ORDER BY e.sequence`,
+          rows: sql`SELECT
+            (SELECT COUNT(*) FROM orchestration_v2_projection_provider_threads) AS provider_threads,
+            (SELECT COUNT(*) FROM orchestration_v2_projection_messages) AS messages,
+            (SELECT COUNT(*) FROM orchestration_v2_effect_outbox) AS effects,
+            (SELECT COUNT(*) FROM orchestration_events) AS events`,
+        });
+        const beforeSweep = yield* tombstone;
+        const maintenance = yield* ProjectionMaintenance.ProjectionMaintenanceV2;
+        const sweep = Effect.gen(function* () {
+          assert.equal((yield* maintenance.pruneEventStore()).purgedRowCount, 0);
+          assert.deepEqual(yield* tombstone, beforeSweep);
+        });
+        yield* sweep;
+        yield* sweep;
+        assert.equal((yield* projections.getThread(target)).title, "Deleted conversation");
+        assert.isTrue((yield* replay.verify).valid);
         assert.notInclude(yield* projections.getDeletionSweepThreadIds(), target);
       }
     }).pipe(Effect.provide(layer));

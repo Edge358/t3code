@@ -92,6 +92,24 @@ export const isSharedAddressSpaceHost = (host: string): boolean => {
   return parts !== null && parts[0] === 100 && parts[1]! >= 64 && parts[1]! <= 127;
 };
 
+const STRICT_IPV4_OCTET = "(?:25[0-5]|2[0-4]\\d|1\\d\\d|[1-9]?\\d)";
+const STRICT_IPV4 = new RegExp(`^${STRICT_IPV4_OCTET}(?:\\.${STRICT_IPV4_OCTET}){3}$`, "u");
+
+/**
+ * 10/8, 172.16/12 or 192.168/16, as a strict dotted quad: the looser parse reads `010.0.0.1` as
+ * 10.0.0.1, while a URL reads it as the public 8.0.0.1. Loopback, link-local, CGNAT, 0/8 and the
+ * 198.18/15 range proxy adapters use are not a home LAN.
+ */
+export const isHomeLanIpv4Address = (address: string): boolean => {
+  if (!STRICT_IPV4.test(address)) return false;
+  const [first, second] = address.split(".").map(Number) as [number, number];
+  return (
+    first === 10 ||
+    (first === 172 && second >= 16 && second <= 31) ||
+    (first === 192 && second === 168)
+  );
+};
+
 export const isPrivateNetworkHost = (host: string): boolean => {
   const normalized = normalizeHostname(host);
   if (
@@ -178,6 +196,10 @@ export const isPublicFaviconHost = (host: string): boolean => {
 
 export const isWildcardHost = (host: string | undefined): boolean =>
   host === "0.0.0.0" || host === "::" || host === "[::]";
+
+/** An unset, loopback, or wildcard bind host shares the port that `localhost` clients reach. */
+export const listensOnLoopback = (host: string | undefined): boolean =>
+  host === undefined || host === "" || isWildcardHost(host) || isLocalLoopbackHost(host);
 
 export const formatHostForUrl = (host: string): string =>
   host.includes(":") && !host.startsWith("[") ? `[${host}]` : host;

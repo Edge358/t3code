@@ -1,4 +1,6 @@
-import { type EnvironmentId, managedCapabilityDenial } from "@t3tools/contracts";
+import { managedCapabilityDenial } from "@t3tools/client-runtime/contract-labels";
+import type { EnvironmentId } from "@t3tools/contracts";
+import { privateBuildPolicy } from "@t3tools/shared/privateBuildPolicy";
 import { Atom } from "effect/reactivity";
 
 import { environmentPresentations } from "~/state/presentation";
@@ -13,6 +15,8 @@ export const canShareWithGuestAtom = Atom.family((environmentId: EnvironmentId) 
   Atom.make((get) => {
     const serverConfig = get(environmentPresentations.serverConfigsAtom).get(environmentId);
     return (
+      // Without cloud services no guest can arrive, whatever a saved setting says.
+      privateBuildPolicy.cloudServices &&
       get(serverEnvironment.createGuestShare.permissionAtom(environmentId)) &&
       serverConfig?.settings.guestSharingEnabled === true &&
       managedCapabilityDenial(serverConfig.managedPolicy, "connect") === undefined

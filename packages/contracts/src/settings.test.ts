@@ -82,6 +82,15 @@ it("ships auto-settle and restart continuation off", () => {
   ]).toEqual([null, false, false]);
 });
 
+it("ships the preview tunnel and provider update checks off", () => {
+  const settings = decodeServerSettings({});
+  expect([settings.enablePreviewTunnel, settings.enableProviderUpdateChecks]).toEqual([
+    false,
+    false,
+  ]);
+  expect(decodeServerSettings({ enablePreviewTunnel: true }).enablePreviewTunnel).toBe(true);
+});
+
 describe("storage cleanup settings", () => {
   it("defaults browser and log cleanup to 30 days while leaving worktree cleanup disabled", () => {
     expect(decodeServerSettings({}).worktreeCleanup).toBeNull();
@@ -153,6 +162,12 @@ describe("storage cleanup settings", () => {
     expect(() =>
       decodeServerSettingsPatch({ storageCleanup: { worktreeKeepWhen: "unknown" } }),
     ).toThrow();
+  });
+});
+
+describe("ClientSettings terminal close confirmation", () => {
+  it("keeps confirmation enabled for settings without a saved preference", () => {
+    expect(decodeClientSettings({}).confirmTerminalClose).toBe(true);
   });
 });
 

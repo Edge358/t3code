@@ -9,6 +9,7 @@ import { resolveWorktreeT3Home } from "@t3tools/shared/devHome";
 import * as HostProcess from "@t3tools/shared/HostProcess";
 import { formatHostForUrl, isWildcardHost } from "@t3tools/shared/hostClassification";
 import { DEFAULT_SIGNAL_EXPORT } from "@t3tools/shared/observability";
+import { privateBuildPolicy } from "@t3tools/shared/privateBuildPolicy";
 import { buildPairingAppLink } from "@t3tools/shared/remote";
 import * as OtelEnvironment from "@t3tools/shared/otelEnvironment";
 import {
@@ -104,6 +105,15 @@ export class TailscaleUnavailableError extends Schema.TaggedError<TailscaleUnava
 ) {
   override get message(): string {
     return "Could not talk to Tailscale. Is tailscaled running? Try `tailscale status`.";
+  }
+}
+
+export class TailscaleServeOffError extends Schema.TaggedError<TailscaleServeOffError>()(
+  "TailscaleServeOffError",
+  {},
+) {
+  override get message(): string {
+    return "This build serves this machine and its home network only, so --tailscale is off. Run `t3 pair` without it to pair a device on the same network.";
   }
 }
 
@@ -566,6 +576,8 @@ export const pairCommand = Command.make("pair", {
       const notes: Array<string> = [];
       let pairingBaseUrl: string;
       if (flags.tailscale) {
+        // Serve reaches the server as a loopback client, past the home-network rule.
+        if (!privateBuildPolicy.cloudServices) return yield* new TailscaleServeOffError();
         // Serve stays on after this command exits, so refuse before turning it on.
         const policy = yield* ManagedPolicy.ManagedPolicy.pipe(Effect.provide(ManagedPolicy.layer));
         if (!ManagedLimits.allowsRemoteClients(policy)) {
@@ -582,13 +594,15 @@ export const pairCommand = Command.make("pair", {
         notes.push(...resolved.notes);
       } else {
         pairingBaseUrl = resolveDirectPairingBaseUrl(target.state, yield* HostProcess.Platform);
+        // Neither --tailscale nor T3 Connect exists while cloud services are off.
+        const remote = privateBuildPolicy.cloudServices;
         if (isLoopbackHost(new URL(pairingBaseUrl).hostname)) {
           notes.push(
-            "This URL is only reachable from this machine. To reach it from your other devices, run `t3 up`, or re-run with --tailscale.",
+            `This URL is only reachable from this machine. To reach it from your other devices, run \`t3 up\`${remote ? ", or re-run with --tailscale" : ""}.`,
           );
         } else if (target.state.privateNetworkOnly) {
           notes.push(
-            "This URL works only from this machine's local network. From elsewhere, re-run with --tailscale or use T3 Connect.",
+            `This URL works only from this machine's local network.${remote ? " From elsewhere, re-run with --tailscale or use T3 Connect." : ""}`,
           );
         }
         if (target.variant === "dev" && target.state.devUrl === undefined) {

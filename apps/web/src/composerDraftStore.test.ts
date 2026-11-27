@@ -948,6 +948,57 @@ describe("composerDraftStore project draft thread mapping", () => {
     ).toBe(draftId);
   });
 
+  it("keeps a project's renamed empty draft when another draft moves into that project", () => {
+    const store = useComposerDraftStore.getState();
+    store.setProjectDraftThreadId(otherProjectRef, otherDraftId, { threadId: otherThreadId });
+    store.setDraftThreadContext(otherDraftId, { title: "Plan", branch: "feature/plan" });
+    store.setProjectDraftThreadId(projectRef, draftId, { threadId });
+    store.setPrompt(draftId, "move me");
+
+    store.setProjectDraftThreadId(otherProjectRef, draftId, { threadId });
+
+    const next = useComposerDraftStore.getState();
+    expect(next.getDraftThreadByProjectRef(otherProjectRef)?.draftId).toBe(draftId);
+    expect(next.getDraftSession(otherDraftId)).toMatchObject({
+      title: "Plan",
+      branch: "feature/plan",
+      projectId: otherProjectId,
+    });
+    expect(
+      partializeComposerDraftStoreState(next).draftThreadsByThreadKey[otherDraftId]?.title,
+    ).toBe("Plan");
+  });
+
+  it.each([
+    { title: "Plan", kept: true },
+    { title: undefined, kept: false },
+  ])(
+    "saves an older draft whose text is cleared only when it was renamed (title: $title)",
+    ({ title, kept }) => {
+      const store = useComposerDraftStore.getState();
+      store.setProjectDraftThreadId(projectRef, draftId, { threadId });
+      store.setPrompt(draftId, "older draft");
+      if (title !== undefined) store.setDraftThreadContext(draftId, { title });
+      store.setProjectDraftThreadId(projectRef, otherDraftId, { threadId: otherThreadId });
+      store.setPrompt(draftId, "");
+
+      const persisted = JSON.parse(
+        JSON.stringify(partializeComposerDraftStoreState(useComposerDraftStore.getState())),
+      );
+      const restored = useComposerDraftStore.persist.getOptions().merge!(
+        persisted,
+        useComposerDraftStore.getInitialState(),
+      );
+      expect(useComposerDraftStore.getState().getDraftSession(draftId)?.threadId).toBe(threadId);
+      expect(restored.draftThreadsByThreadKey[draftId]).toEqual(
+        kept ? expect.objectContaining({ title, threadId }) : undefined,
+      );
+      expect(
+        restored.logicalProjectDraftThreadKeyByLogicalProjectKey[scopedProjectKey(projectRef)],
+      ).toBe(otherDraftId);
+    },
+  );
+
   it("rotates a failed bootstrap thread id without losing its draft", () => {
     const store = useComposerDraftStore.getState();
     const retryThreadId = ThreadId.make("thread-retry");
@@ -1249,6 +1300,20 @@ describe("composerDraftStore project draft thread mapping", () => {
       worktreePath: null,
       envMode: "worktree",
       startFromOrigin: true,
+    });
+  });
+
+  it("keeps a picked workspace marked as picked when a draft moves environment", () => {
+    const store = useComposerDraftStore.getState();
+    store.setProjectDraftThreadId(projectRef, draftId, { threadId, envMode: "local" });
+    store.setDraftThreadContext(draftId, { envMode: "local", workspaceExplicit: true });
+
+    store.setDraftThreadContext(draftId, { projectRef: remoteProjectRef });
+
+    expect(useComposerDraftStore.getState().getDraftThread(draftId)).toMatchObject({
+      environmentId: OTHER_TEST_ENVIRONMENT_ID,
+      envMode: "local",
+      workspaceExplicit: true,
     });
   });
 
@@ -2920,9 +2985,19 @@ describe("composerDraftStore checkout pull request", () => {
     store().setDraftThreadContext(draftId, { checkoutPullRequest: null });
     expect(store().getDraftSession(draftId)?.checkoutPullRequest).toBeUndefined();
 
-    store().setDraftThreadContext(draftId, { checkoutPullRequest: checkout });
+    store().setDraftThreadContext(draftId, {
+      checkoutPullRequest: checkout,
+      worktreeRepositories: ["/work/api"],
+    });
+    // An unrelated change keeps the repository choice; an empty choice is still a choice.
+    store().setDraftThreadContext(draftId, { envMode: "worktree" });
+    expect(store().getDraftSession(draftId)?.worktreeRepositories).toEqual(["/work/api"]);
+    store().setDraftThreadContext(draftId, { worktreeRepositories: [] });
+    expect(store().getDraftSession(draftId)?.worktreeRepositories).toEqual([]);
+
     store().setDraftThreadContext(draftId, { projectRef: otherProjectRef });
     expect(store().getDraftSession(draftId)?.checkoutPullRequest).toBeUndefined();
+    expect(store().getDraftSession(draftId)?.worktreeRepositories).toBeUndefined();
   });
 
   it("persists the pull request and still restores drafts saved without one", async () => {
@@ -2951,7 +3026,11 @@ describe("composerDraftStore checkout pull request", () => {
         state: {
           draftsByThreadKey: {},
           draftThreadsByThreadKey: {
-            [draftId]: { ...persistedDraftThread(threadId), checkoutPullRequest: checkout },
+            [draftId]: {
+              ...persistedDraftThread(threadId),
+              checkoutPullRequest: checkout,
+              worktreeRepositories: ["/work/api"],
+            },
             [legacyDraftId]: persistedDraftThread(ThreadId.make("thread-legacy")),
           },
           logicalProjectDraftThreadKeyByLogicalProjectKey: {
@@ -2969,7 +3048,8 @@ describe("composerDraftStore checkout pull request", () => {
       expect(checkoutPullRequestUrlToLink(legacy)).toBeNull();
       expect(
         partializeComposerDraftStoreState(store()).draftThreadsByThreadKey[draftId],
-      ).toMatchObject({ checkoutPullRequest: checkout });
+      ).toMatchObject({ checkoutPullRequest: checkout, worktreeRepositories: ["/work/api"] });
+      expect(legacy).not.toHaveProperty("worktreeRepositories");
     } finally {
       await useComposerDraftStore.persist.clearStorage();
       vi.useRealTimers();

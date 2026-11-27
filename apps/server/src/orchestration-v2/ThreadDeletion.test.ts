@@ -300,7 +300,58 @@ it.effect("queues provider and resource cleanup and preserves an earlier deletio
         { type: "terminal.cleanup" },
         { type: "preview.cleanup" },
         { type: "attachment.cleanup", attachmentIds: ["shared_file"] },
+        { type: "thread-content.purge" },
       ],
     );
   }).pipe(Effect.provide(IdAllocator.layer)),
+);
+
+// Seven steps can be on record under a marker that never reached `complete`: the final save was
+// lost, or a retry failed on a provider history.
+it.effect.each(["pending", "failed", "complete"] as const)(
+  "another deletion of a thread with every cleanup step recorded and a %s marker still purges it unless that marker completed",
+  (status) =>
+    Effect.gen(function* () {
+      const base = makeProjection();
+      const plan = yield* planThreadDeletion({
+        command,
+        finishHistoryDeletion: true,
+        projection: {
+          ...base,
+          thread: {
+            ...base.thread,
+            historyDeletion: {
+              requestId: CommandId.make("command:delete-plan:history"),
+              status,
+              message: "Deleting local conversation histories.",
+              targets: [],
+              completedCleanup: [
+                "scheduled-tasks",
+                "terminal",
+                "preview",
+                "device",
+                "attachments",
+                "checkpoints",
+                "logs",
+              ],
+            },
+          },
+        },
+        attachmentIds: [],
+        now: deletedAt,
+        idAllocator: yield* IdAllocator.IdAllocatorV2,
+      });
+      assert.equal(plan.events[0]?.type, "thread.deleted");
+      assert.deepEqual(
+        plan.effects.map((effect) => effect.request.type),
+        status === "complete"
+          ? []
+          : [
+              "scheduled-tasks.cleanup",
+              "terminal.cleanup",
+              "preview.cleanup",
+              "thread-content.purge",
+            ],
+      );
+    }).pipe(Effect.provide(IdAllocator.layer)),
 );

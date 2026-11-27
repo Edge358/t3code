@@ -102,6 +102,9 @@ const DesktopSettingsDocument = Schema.Struct({
   mainWindowBounds: optionalReadableKey(Schema.NullOr(DesktopWindowBoundsDocument)),
   mainWindowMaximized: optionalReadableKey(Schema.Boolean),
   serverExposureMode: optionalReadableKey(DesktopServerExposureModeSchema),
+  // Written beside network-accessible by this build only. Stock T3 Code never writes it, so a
+  // file it left behind cannot open the network here without the user choosing that again.
+  networkAccessChosenInPrivateBuild: optionalReadableKey(Schema.Boolean),
   tailscaleServeEnabled: optionalReadableKey(Schema.Boolean),
   tailscaleServePort: optionalReadableKey(Schema.Number),
   updateChannel: optionalReadableKey(DesktopUpdateChannelSchema),
@@ -231,7 +234,8 @@ function normalizeDesktopSettingsDocument(
     mainWindowBounds,
     mainWindowMaximized: mainWindowBounds !== null && parsed.mainWindowMaximized === true,
     serverExposureMode:
-      privateBuildPolicy.cloudServices && parsed.serverExposureMode === "network-accessible"
+      parsed.serverExposureMode === "network-accessible" &&
+      (privateBuildPolicy.cloudServices || parsed.networkAccessChosenInPrivateBuild === true)
         ? "network-accessible"
         : "local-only",
     tailscaleServeEnabled:
@@ -268,6 +272,9 @@ function toDesktopSettingsDocument(
   }
   if (settings.serverExposureMode !== defaults.serverExposureMode) {
     document.serverExposureMode = settings.serverExposureMode;
+  }
+  if (!privateBuildPolicy.cloudServices && settings.serverExposureMode === "network-accessible") {
+    document.networkAccessChosenInPrivateBuild = true;
   }
   if (settings.tailscaleServeEnabled !== defaults.tailscaleServeEnabled) {
     document.tailscaleServeEnabled = settings.tailscaleServeEnabled;

@@ -5,6 +5,7 @@ import { beforeEach, describe, expect, it, vi } from "vite-plus/test";
 import {
   type ComposerImageAttachment,
   DraftId,
+  partializeComposerDraftStoreState,
   useComposerDraftStore,
 } from "../composerDraftStore";
 import { showThreadUndoNotice } from "../hooks/showThreadUndoNotice";
@@ -75,6 +76,31 @@ describe("discardComposerDraft", () => {
     undoNotice().commit?.();
   });
 
+  it.each([
+    { title: "Plan", saved: true },
+    { title: undefined, saved: false },
+  ])(
+    "restores a draft beside the newer draft that took its project (title: $title)",
+    async ({ title, saved }) => {
+      const newerDraftId = DraftId.make("draft-2");
+      const store = useComposerDraftStore.getState();
+      store.setProjectDraftThreadId(projectRef, draftId);
+      if (title !== undefined) store.setDraftThreadContext(draftId, { title });
+      discardComposerDraft(draftId);
+      store.setProjectDraftThreadId(projectRef, newerDraftId);
+
+      await undoNotice().undo();
+
+      const after = useComposerDraftStore.getState();
+      expect(after.getDraftSession(draftId)?.title).toBe(title);
+      expect(after.getDraftSessionByProjectRef(projectRef)?.draftId).toBe(newerDraftId);
+      // Restored without the project's slot, so only a renamed draft is saved for the next start.
+      expect(draftId in partializeComposerDraftStoreState(after).draftThreadsByThreadKey).toBe(
+        saved,
+      );
+    },
+  );
+
   it("restores a discarded new-thread draft with its project mapping and a usable preview", async () => {
     using preview = imagePreview();
     const store = useComposerDraftStore.getState();
@@ -100,6 +126,23 @@ describe("discardComposerDraft", () => {
     } finally {
       URL.revokeObjectURL(restoredUrl);
     }
+  });
+
+  it("discards and restores a draft session that has no composer record", async () => {
+    useComposerDraftStore.getState().setProjectDraftThreadId(projectRef, draftId);
+    const before = useComposerDraftStore.getState();
+    expect(before.draftsByThreadKey).toEqual({});
+
+    discardComposerDraft(draftId);
+    expect(useComposerDraftStore.getState().getDraftSession(draftId)).toBeNull();
+
+    await undoNotice().undo();
+    const after = useComposerDraftStore.getState();
+    expect(after.getDraftSession(draftId)).toEqual(before.getDraftSession(draftId));
+    expect(after.draftsByThreadKey).toEqual({});
+    expect(after.logicalProjectDraftThreadKeyByLogicalProjectKey).toEqual(
+      before.logicalProjectDraftThreadKeyByLogicalProjectKey,
+    );
   });
 
   it("releases a discarded existing-thread preview when Undo is committed", async () => {

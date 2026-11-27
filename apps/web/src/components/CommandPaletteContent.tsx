@@ -1,3 +1,4 @@
+import { T, useGT } from "gt-react";
 import { ArrowDownIcon, ArrowUpIcon } from "lucide-react";
 import { type ComponentProps, type ReactNode, type RefObject } from "react";
 
@@ -60,7 +61,7 @@ type CommandPaletteContentProps = Omit<ComponentProps<typeof Command>, "children
 
 export function CommandPaletteContent({
   children,
-  escapeLabel = "Close",
+  escapeLabel,
   onEscape,
   footerActionLabel,
   footerTrailing,
@@ -72,6 +73,8 @@ export function CommandPaletteContent({
   testId,
   ...commandProps
 }: CommandPaletteContentProps) {
+  const gt = useGT();
+  const closeLabel = escapeLabel ?? gt("Close");
   return (
     <div className="contents" data-testid={testId}>
       <Command {...commandProps}>
@@ -107,7 +110,9 @@ export function CommandPaletteContent({
               <Kbd>
                 <ArrowDownIcon />
               </Kbd>
-              <span>Navigate</span>
+              <span>
+                <T>Navigate</T>
+              </span>
             </KbdGroup>
             {footerActionLabel !== undefined ? (
               <KbdGroup>
@@ -118,13 +123,15 @@ export function CommandPaletteContent({
             {showBackHint ? (
               <KbdGroup>
                 <Kbd>Backspace</Kbd>
-                <span>Back</span>
+                <span>
+                  <T>Back</T>
+                </span>
               </KbdGroup>
             ) : null}
-            <CommandFooterAction type="button" aria-label={escapeLabel} onClick={onEscape}>
+            <CommandFooterAction type="button" aria-label={closeLabel} onClick={onEscape}>
               <KbdGroup>
                 <Kbd>Esc</Kbd>
-                <span>{escapeLabel}</span>
+                <span>{closeLabel}</span>
               </KbdGroup>
             </CommandFooterAction>
           </div>

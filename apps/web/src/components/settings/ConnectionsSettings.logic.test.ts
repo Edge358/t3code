@@ -2,13 +2,54 @@ import { type DesktopWslState, EnvironmentId } from "@t3tools/contracts";
 import { describe, expect, it, vi } from "vite-plus/test";
 import {
   applyWslEnableSelection,
+  formatDesktopServerExposureError,
   isServerNetworkAccessible,
   parseManualDesktopSshTarget,
   resolveAccessEnvironmentId,
+  resolveCurrentOriginPairingUrl,
   resolveTailscaleServeBaseUrl,
   selectQrEndpointOption,
   togglePairingScopeSelection,
 } from "./ConnectionsSettings.logic";
+
+describe("formatDesktopServerExposureError", () => {
+  it("shows the desktop app's own text, without the wrapping Electron adds", () => {
+    const reason = "Network access needs a connection with a private address.";
+    expect(
+      formatDesktopServerExposureError(
+        new Error(
+          `Error invoking remote method 'desktop:set-server-exposure-mode': DesktopServerExposureNoNetworkAddressError: ${reason}`,
+        ),
+      ),
+    ).toBe(reason);
+    expect(formatDesktopServerExposureError(new Error(reason))).toBe(reason);
+  });
+
+  it("drops the bare tag of a plain main-process error and keeps its text", () => {
+    const invoke = "Error invoking remote method 'desktop:set-server-exposure-mode':";
+    expect(
+      formatDesktopServerExposureError(
+        new Error(`${invoke} Error: listen EADDRINUSE: address already in use 0.0.0.0:3773`),
+      ),
+    ).toBe("listen EADDRINUSE: address already in use 0.0.0.0:3773");
+    expect(
+      formatDesktopServerExposureError(new Error(`${invoke} Error: Error: port is taken`)),
+    ).toBe("Error: port is taken");
+    expect(formatDesktopServerExposureError(new Error(`${invoke} Errors: 2 ports failed`))).toBe(
+      "Errors: 2 ports failed",
+    );
+  });
+
+  it("falls back when the failure carries no text", () => {
+    const fallback = "Failed to update network exposure.";
+    expect(formatDesktopServerExposureError("offline")).toBe(fallback);
+    expect(
+      formatDesktopServerExposureError(
+        new Error("Error invoking remote method 'desktop:set-server-exposure-mode': "),
+      ),
+    ).toBe(fallback);
+  });
+});
 
 describe("togglePairingScopeSelection", () => {
   it.each([
@@ -50,6 +91,18 @@ describe("parseManualDesktopSshTarget", () => {
     expect(() => parseManualDesktopSshTarget({ host: "devbox", username: "", port })).toThrow(
       "SSH port must be between 1 and 65535.",
     );
+  });
+});
+
+describe("resolveCurrentOriginPairingUrl", () => {
+  it.each([
+    ["t3code://app/settings/connections", null],
+    ["http://127.0.0.1:3774/settings", null],
+    ["http://localhost:5173/", null],
+    ["https://host.example.ts.net/settings", "https://host.example.ts.net/pair#token=abc"],
+    ["http://192.168.1.20:3773/", "http://192.168.1.20:3773/pair#token=abc"],
+  ])("from %s", (href, expected) => {
+    expect(resolveCurrentOriginPairingUrl("abc", href)).toBe(expected);
   });
 });
 

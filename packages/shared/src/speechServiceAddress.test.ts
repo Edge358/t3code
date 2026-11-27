@@ -1,5 +1,8 @@
 import { describe, expect, it } from "vite-plus/test";
-import { validateSpeechServiceAddress } from "./speechServiceAddress.ts";
+import {
+  speechServiceAddressRefusal,
+  validateSpeechServiceAddress,
+} from "./speechServiceAddress.ts";
 
 describe("speech service address", () => {
   it.each([
@@ -24,5 +27,12 @@ describe("speech service address", () => {
     ["http://0.0.0.0/say", "local network"],
   ])("refuses %s with a reason", (address, reason) => {
     expect(validateSpeechServiceAddress(address)).toEqual(expect.stringContaining(reason));
+  });
+  it("names each refusal with a code a client can translate, and none for a good address", () => {
+    expect(speechServiceAddressRefusal("speaker")).toBe("incomplete");
+    expect(speechServiceAddressRefusal("file:///tmp/voice")).toBe("unsupported");
+    expect(speechServiceAddressRefusal("http://user:secret@localhost/say")).toBe("unsupported");
+    expect(speechServiceAddressRefusal("http://8.8.8.8/say")).toBe("not-local");
+    expect(speechServiceAddressRefusal("http://127.0.0.1:8011/say")).toBeNull();
   });
 });

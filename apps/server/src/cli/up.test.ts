@@ -3,6 +3,7 @@ import * as NodeServices from "@effect/platform-node/NodeServices";
 import { expect, it } from "@effect/vitest";
 import * as HostProcess from "@t3tools/shared/HostProcess";
 import * as NetService from "@t3tools/shared/Net";
+import { privateBuildPolicy } from "@t3tools/shared/privateBuildPolicy";
 import * as Cause from "effect/Cause";
 import * as ConfigProvider from "effect/ConfigProvider";
 import * as Effect from "effect/Effect";
@@ -18,7 +19,7 @@ import { afterEach, vi } from "vite-plus/test";
 import packageJson from "../../package.json" with { type: "json" };
 import * as BootService from "../cloud/bootService.ts";
 import { upsertServiceEnv } from "./service.ts";
-import { connectEnabled, planRoutes, statusCommand, upCommand } from "./up.ts";
+import { connectEnabled, localNetworkCopy, planRoutes, statusCommand, upCommand } from "./up.ts";
 
 const none = Option.none<boolean>();
 
@@ -420,6 +421,19 @@ it.layer(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer, NetService.layer))
       });
       expect(yield* fs.readFileString(`${baseDir}/service.env`)).toBe(input.envAfter);
     }),
+  );
+});
+
+it("names only the home LAN as what Local network reaches in this build", () => {
+  const shipped = localNetworkCopy(privateBuildPolicy.cloudServices);
+  expect(shipped).toEqual(localNetworkCopy(false));
+  expect(shipped.note).toBe(
+    "Anyone on your home LAN can reach the port. A pairing code is the only lock.",
+  );
+  expect(Object.values(shipped).join(" ")).not.toMatch(/tailnet|tailscale/i);
+  // Upstream's wording stays for a build with cloud services on.
+  expect(localNetworkCopy(true).note).toBe(
+    "Anyone on your LAN or tailnet can reach the port. A pairing code is the only lock.",
   );
 });
 

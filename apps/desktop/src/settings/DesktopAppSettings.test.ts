@@ -3,8 +3,8 @@ import * as NodeServices from "@effect/platform-node/NodeServices";
 import { assert, describe, it } from "@effect/vitest";
 import { symlinksSupported } from "@t3tools/shared/testing/symlinks";
 import { vi } from "vite-plus/test";
-// Preserve generic settings persistence coverage; the private desktop tests
-// separately verify that runtime networking stays local-only.
+// Preserve generic settings persistence coverage; DesktopServerExposure.test.ts
+// covers the shipped policy, where a saved Tailscale Serve choice is not read back.
 vi.mock("@t3tools/shared/privateBuildPolicy", () => ({
   privateBuildPolicy: { cloudServices: true },
 }));

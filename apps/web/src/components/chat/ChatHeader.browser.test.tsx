@@ -1,4 +1,5 @@
-import { EnvironmentId, ThreadId } from "@t3tools/contracts";
+import { scopeProjectRef } from "@t3tools/client-runtime/environment";
+import { EnvironmentId, ProjectId, ThreadId } from "@t3tools/contracts";
 import { expect, it, vi } from "vite-plus/test";
 import { userEvent } from "vite-plus/test/browser";
 
@@ -18,20 +19,21 @@ vi.mock(import("../../state/use-orchestration-command"), async (importOriginal) 
     }) as never,
 }));
 vi.mock(import("~/hooks/useThreadActionMenu"), () => ({
-  useThreadActionMenu: () => ({ openMenu, closeMenu: () => {} }),
+  useThreadActionMenu: () => ({ openMenu, closeMenu: () => {}, readMenu: () => null }),
 }));
 
 import { render, stubGlobal } from "../../../test/render";
+import { DraftId, useComposerDraftStore } from "../../composerDraftStore";
 import { ChatHeader } from "./ChatHeader";
 
-function header(title: string) {
+function header(title: string, isServerThread = true) {
   return (
     <>
       <ChatHeader
         activeThreadEnvironmentId={EnvironmentId.make("environment")}
         activeThreadId={ThreadId.make("thread")}
         activeThreadTitle={title}
-        isServerThread
+        isServerThread={isServerThread}
         activeProject={null}
         parentThreadLink={null}
         onOpenThread={() => {}}
@@ -72,6 +74,52 @@ it.each(["blur", "Enter"] as const)(
     expect(persisted.title).toBe("My edited title");
   },
 );
+
+it("saves a draft rename only when it changes the name, and an empty one clears it", async () => {
+  const initial = useComposerDraftStore.getState();
+  using _store = {
+    [Symbol.dispose]: () => useComposerDraftStore.setState(initial, true),
+  };
+  const draftId = DraftId.make("header-draft");
+  initial.setProjectDraftThreadId(
+    scopeProjectRef(EnvironmentId.make("environment"), ProjectId.make("project")),
+    draftId,
+    { threadId: ThreadId.make("thread") },
+  );
+  const savedTitle = () => useComposerDraftStore.getState().getDraftSession(draftId)?.title;
+  await using screen = await render(header("New thread", false));
+  const field = screen.getByRole("textbox", { name: "Thread title" });
+
+  await screen.getByRole("heading", { name: "New thread" }).dblClick();
+  await expect.element(field).toHaveValue("New thread");
+  await userEvent.keyboard("{Enter}");
+  await expect.element(field).not.toBeInTheDocument();
+  expect(savedTitle()).toBeUndefined();
+
+  await screen.getByRole("heading", { name: "New thread" }).dblClick();
+  await field.fill("Release notes");
+  await userEvent.keyboard("{Enter}");
+  await expect.element(field).not.toBeInTheDocument();
+  expect(savedTitle()).toBe("Release notes");
+
+  await screen.rerender(header("Release notes", false));
+  await screen.getByRole("heading", { name: "Release notes" }).dblClick();
+  await field.fill("");
+  await userEvent.keyboard("{Enter}");
+  await expect.element(field).not.toBeInTheDocument();
+  expect(savedTitle()).toBeUndefined();
+});
+
+it("refuses an empty name for a thread", async () => {
+  persisted.title = "Fix login redirect";
+  await using screen = await render(header(persisted.title));
+  await screen.getByRole("button", { name: "Thread actions for Fix login redirect" }).dblClick();
+  const field = screen.getByRole("textbox", { name: "Thread title" });
+  await field.fill("");
+  await userEvent.keyboard("{Enter}");
+  await expect.element(field).not.toBeInTheDocument();
+  expect(persisted.title).toBe("Fix login redirect");
+});
 
 it("opens the thread menu on a desktop title click without waiting", async () => {
   openMenu.mockClear();

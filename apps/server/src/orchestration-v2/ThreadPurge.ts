@@ -90,19 +90,28 @@ export const purgeCompletedThreads = Effect.fn("ThreadPurge.purgeCompletedThread
       },
     });
     // Keep replay anchors and their sequence numbers; neither retains conversation content.
+    // An imported thread's first-version events sit lower in the stream and replay skips them,
+    // so the anchors are the current version's. A stream missing one has a NULL aggregate, and
+    // NOT IN over a NULL deletes nothing.
     yield* sql`DELETE FROM orchestration_events WHERE aggregate_kind = 'thread' AND stream_id = ${threadId}
       AND sequence NOT IN (
-        SELECT MIN(sequence) FROM orchestration_events WHERE stream_id = ${threadId} AND event_type = 'thread.created'
-        UNION SELECT MAX(sequence) FROM orchestration_events WHERE stream_id = ${threadId} AND event_type = 'thread.deleted'
+        SELECT anchor.sequence FROM (
+          SELECT MIN(sequence) AS sequence FROM orchestration_events WHERE aggregate_kind = 'thread' AND stream_id = ${threadId}
+            AND application_event_version = 2 AND event_type = 'thread.created'
+          UNION SELECT MAX(sequence) FROM orchestration_events WHERE aggregate_kind = 'thread' AND stream_id = ${threadId}
+            AND application_event_version = 2 AND event_type = 'thread.deleted'
+        ) AS anchor WHERE anchor.sequence IS NOT NULL
       )`;
     yield* sql`UPDATE orchestration_events SET payload_json = ${payload}, metadata_json = '{"applicationEventVersion":2}',
       command_id = NULL, correlation_id = NULL, causation_event_id = NULL, actor_kind = 'server'
-      WHERE aggregate_kind = 'thread' AND stream_id = ${threadId}`;
+      WHERE aggregate_kind = 'thread' AND stream_id = ${threadId}
+        AND application_event_version = 2 AND event_type IN ('thread.created', 'thread.deleted')`;
     const tables = yield* sql<{ name: string }>`SELECT name FROM sqlite_master WHERE type = 'table'
       AND (name GLOB 'orchestration_v2_projection_*' OR name IN (
         'orchestration_v2_turn_item_positions', 'orchestration_v2_events', 'orchestration_v2_command_receipts',
         'orchestration_v2_thread_launch_workflows', 'orchestration_v2_legacy_imports', 'mcp_app_model_context', 'provider_session_runtime',
-        'projection_thread_messages', 'projection_thread_sessions', 'projection_thread_pull_requests', 'projection_threads'
+        'projection_thread_messages', 'projection_thread_sessions', 'projection_thread_pull_requests', 'projection_threads',
+        'agent_feedback'
       ))`;
     for (const { name } of tables) {
       if (name === "orchestration_v2_projection_threads") continue;
@@ -110,11 +119,16 @@ export const purgeCompletedThreads = Effect.fn("ThreadPurge.purgeCompletedThread
       if (columns.some((column) => column.name === "thread_id"))
         yield* sql`DELETE FROM ${sql(name)} WHERE thread_id = ${threadId}`;
     }
+    // A workflow run keeps its step; only what the thread's agent said or returned goes.
+    const workflowSteps =
+      yield* sql`SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'workflow_steps'`;
+    if (workflowSteps.length > 0)
+      yield* sql`UPDATE workflow_steps SET detail = NULL, result_json = NULL, said = NULL WHERE thread_id = ${threadId}`;
     yield* sql`DELETE FROM orchestration_v2_projection_context_transfers WHERE source_thread_id = ${threadId} OR target_thread_id = ${threadId}`;
     yield* sql`DELETE FROM orchestration_command_receipts WHERE aggregate_kind = 'thread' AND aggregate_id = ${threadId}`;
     yield* sql`DELETE FROM orchestration_v2_effect_outbox WHERE thread_id = ${threadId} AND status NOT IN ('pending', 'running')`;
     yield* sql`UPDATE orchestration_v2_projection_threads SET title = 'Deleted conversation', payload_json = ${payload},
       active_provider_thread_id = NULL, archived_at = NULL, runtime_mode = 'full-access', interaction_mode = 'default',
-      created_at = deleted_at, updated_at = deleted_at WHERE thread_id = ${threadId}`;
+      fork_run_ids_json = NULL, created_at = deleted_at, updated_at = deleted_at WHERE thread_id = ${threadId}`;
   }
 });

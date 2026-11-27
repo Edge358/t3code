@@ -5,8 +5,10 @@ import {
   type ComponentType,
   type ReactNode,
 } from "react";
-import type { ExtraProps } from "react-markdown";
-import { normalizeMarkdownLinkDestination } from "@t3tools/shared/markdownLinks";
+import { useGT } from "gt-react";
+import type { Element as HastElement } from "hast";
+import { chatMarkdownImageSource } from "@t3tools/shared/markdownHast";
+import { cn } from "~/lib/utils";
 import { Button } from "../ui/button";
 import { useRenderedAppearance } from "../../hooks/useTheme";
 
@@ -48,10 +50,20 @@ export function setAutomaticRemoteMedia(enabled: boolean) {
   window.dispatchEvent(new Event(CHANGE_EVENT));
 }
 
-type MarkdownImageProps = ComponentProps<"img"> & ExtraProps;
+type MarkdownImageProps = ComponentProps<"img"> & { node?: HastElement | undefined };
 
 export function isRemoteMediaSource(source: string): boolean {
   return /^(?:https?:|[\\/]{2})/i.test(source.trim());
+}
+
+/** A `<source>` picks its picture's image itself, so the image gate never sees its URL. */
+export function isUngatedMediaElement(node: { readonly tagName: string }): boolean {
+  return node.tagName === "source";
+}
+
+/** Rendered in place of an element `isUngatedMediaElement` matches. */
+export function BlockedMediaElement() {
+  return null;
 }
 
 // Approvals last for this window session, so scrolling a row away and back does not ask again.
@@ -62,6 +74,7 @@ export function RemoteContentGate(props: {
   readonly approvalKey: string;
   readonly message: string;
   readonly actionLabel: string;
+  readonly className?: string;
   readonly children: ReactNode;
 }) {
   const automatic = useAutomaticRemoteMedia();
@@ -70,7 +83,12 @@ export function RemoteContentGate(props: {
   const approved = approvedKey === props.approvalKey || approvedContent.has(props.approvalKey);
   if (automatic || approved) return props.children;
   return (
-    <div className="flex flex-wrap items-center gap-2 rounded border border-border/40 px-3 py-2 text-xs">
+    <div
+      className={cn(
+        "flex flex-wrap items-center gap-2 rounded border border-border/40 px-3 py-2 text-xs",
+        props.className,
+      )}
+    >
       <span className="min-w-0 flex-1">{props.message}</span>
       <Button
         size="sm"
@@ -86,29 +104,42 @@ export function RemoteContentGate(props: {
   );
 }
 
+/** Agent-made pages run unrestricted network requests, so their frames ask like tool pages. */
+export function AgentPageGate(props: {
+  readonly attachmentId: string;
+  readonly className?: string;
+  readonly children: ReactNode;
+}) {
+  const gt = useGT();
+  return (
+    <RemoteContentGate
+      approvalKey={`html-render:${props.attachmentId}`}
+      message={gt("The agent made an interactive page. It can contact outside sites.")}
+      actionLabel={gt("Show page")}
+      {...(props.className === undefined ? {} : { className: props.className })}
+    >
+      {props.children}
+    </RemoteContentGate>
+  );
+}
+
 /** Gate before mounting the renderer: asset/proxy hooks must not fetch ahead of consent. */
 export function withRemoteMediaConsent(RenderImage: ComponentType<MarkdownImageProps>) {
   return function RemoteMediaConsent(props: MarkdownImageProps) {
+    const gt = useGT();
     const automatic = useAutomaticRemoteMedia();
     const [approvedSource, setApprovedSource] = useState<string | null>(null);
     const appearance = useRenderedAppearance();
-    const themeSource =
-      props.node?.properties?.[appearance === "dark" ? "dataDarkSrc" : "dataLightSrc"];
-    const localSource =
-      typeof themeSource === "string" ? themeSource : props.node?.properties?.dataLocalSrc;
-    const source = normalizeMarkdownLinkDestination(
-      typeof localSource === "string"
-        ? localSource
-        : typeof props.src === "string"
-          ? props.src
-          : "",
-    );
+    // The renderer's own resolution, so the gate decides on the URL that would load.
+    const source =
+      chatMarkdownImageSource({ src: props.src, ...props.node?.properties }, appearance)
+        ?.authoredSrc ?? "";
     // Browsers resolve "https:host" and "\host" to remote URLs too.
     const remote = isRemoteMediaSource(source);
     if (remote && !automatic && approvedSource !== source) {
       return (
         <span className="inline-flex items-center gap-2 rounded border border-border/40 px-2 py-1 text-xs">
-          <span>{props.alt || "External media"}</span>
+          <span>{props.alt || gt("External media")}</span>
           <Button
             size="sm"
             variant="outline"
@@ -118,7 +149,7 @@ export function withRemoteMediaConsent(RenderImage: ComponentType<MarkdownImageP
               setApprovedSource(source);
             }}
           >
-            Load external media
+            {gt("Load external media")}
           </Button>
         </span>
       );

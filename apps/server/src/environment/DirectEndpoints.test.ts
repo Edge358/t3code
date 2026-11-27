@@ -1,8 +1,10 @@
+import * as NodeFileSystem from "@effect/platform-node/NodeFileSystem";
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import { EnvironmentId } from "@t3tools/contracts";
 import { it as effectIt } from "@effect/vitest";
 import type * as NodeOS from "node:os";
 import * as Effect from "effect/Effect";
+import * as FileSystem from "effect/FileSystem";
 import * as Deferred from "effect/Deferred";
 import * as Fiber from "effect/Fiber";
 import * as Ref from "effect/Ref";
@@ -13,12 +15,27 @@ import * as HttpClient from "effect/http/HttpClient";
 import type * as HttpClientRequest from "effect/http/HttpClientRequest";
 import * as HttpClientResponse from "effect/http/HttpClientResponse";
 import * as ChildProcessSpawner from "effect/process/ChildProcessSpawner";
-import { describe, expect, it } from "vite-plus/test";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vite-plus/test";
+
+// The shipped policy unless a suite sets it: upstream's Serve coverage needs cloud services on.
+const policyOverride = vi.hoisted(() => ({ cloudServices: undefined as boolean | undefined }));
+vi.mock("@t3tools/shared/privateBuildPolicy", async (importOriginal) => {
+  const { privateBuildPolicy } =
+    await importOriginal<typeof import("@t3tools/shared/privateBuildPolicy")>();
+  return {
+    privateBuildPolicy: {
+      ...privateBuildPolicy,
+      get cloudServices() {
+        return policyOverride.cloudServices ?? privateBuildPolicy.cloudServices;
+      },
+    },
+  };
+});
 
 import * as ServerConfig from "../config.ts";
 import * as DirectEndpoints from "./DirectEndpoints.ts";
 import * as ServerEnvironment from "./ServerEnvironment.ts";
-import { resolveBoundEndpoints } from "./DirectEndpoints.ts";
+import { readIsolatedLinuxBridges, resolveBoundEndpoints } from "./DirectEndpoints.ts";
 
 const INTERFACES: ReturnType<typeof NodeOS.networkInterfaces> = {
   lo0: [
@@ -104,6 +121,49 @@ const virtualInterface = (address: string, mac = "02:42:ac:11:00:01") => [
 ];
 
 describe("resolveBoundEndpoints", () => {
+  it("leaves the tailnet address out when only the home LAN is offered", () => {
+    expect(
+      resolveBoundEndpoints({
+        platform: "win32",
+        host: "0.0.0.0",
+        port: 3773,
+        interfaces: INTERFACES,
+        lanOnly: true,
+      }),
+    ).toEqual([{ kind: "lan", httpBaseUrl: "http://192.168.1.10:3773/" }]);
+  });
+
+  it("offers only 10/8, 172.16/12 and 192.168/16 as the home LAN, whatever carries an address", () => {
+    const input = {
+      platform: "linux" as const,
+      port: 3773,
+      interfaces: {
+        en0: INTERFACES.en0,
+        en2: vpnInterface("10.1.2.3"),
+        en3: vpnInterface("172.20.0.9"),
+        tailscale0: vpnInterface("100.70.1.2"),
+        // Tailscale under a renamed adapter, and another VPN in the same range.
+        "Ethernet 3": vpnInterface("100.96.0.1"),
+        utun7: vpnInterface("100.85.0.1"),
+        // A proxy adapter's fake-ip range and the reserved 0/8.
+        Meta: vpnInterface("198.18.0.1"),
+        odd0: vpnInterface("0.1.2.3"),
+      },
+    };
+    expect(resolveBoundEndpoints({ ...input, host: "0.0.0.0", lanOnly: true })).toEqual([
+      { kind: "lan", httpBaseUrl: "http://192.168.1.10:3773/" },
+      { kind: "lan", httpBaseUrl: "http://10.1.2.3:3773/" },
+      { kind: "lan", httpBaseUrl: "http://172.20.0.9:3773/" },
+    ]);
+    for (const host of ["100.96.0.1", "100.70.1.2", "fd7a:115c:a1e0::9", "198.18.0.1", "0.1.2.3"]) {
+      expect(resolveBoundEndpoints({ ...input, host, lanOnly: true })).toEqual([]);
+    }
+    // Upstream's listing, which the cloud-on path keeps, still offers the reserved ranges.
+    expect(
+      resolveBoundEndpoints({ ...input, host: "0.0.0.0" }).map((endpoint) => endpoint.httpBaseUrl),
+    ).toEqual(expect.arrayContaining(["http://198.18.0.1:3773/", "http://0.1.2.3:3773/"]));
+  });
+
   it("lists every external IPv4 address for a wildcard bind, tagging the tailnet one", () => {
     expect(
       resolveBoundEndpoints({
@@ -127,9 +187,16 @@ describe("resolveBoundEndpoints", () => {
       "vEthernet (WSL)": virtualInterface("172.24.0.1"),
       bridge100: virtualInterface("192.168.64.1"),
       vmbr0: virtualInterface("192.168.1.20"),
+      fhciowner: virtualInterface("10.221.0.1"),
     };
     expect(
-      resolveBoundEndpoints({ platform: "linux", host: "0.0.0.0", port: 3773, interfaces }),
+      resolveBoundEndpoints({
+        platform: "linux",
+        host: "0.0.0.0",
+        port: 3773,
+        interfaces,
+        isolatedBridges: new Set(["fhciowner"]),
+      }),
     ).toEqual([
       { kind: "lan", httpBaseUrl: "http://192.168.1.10:3773/" },
       { kind: "tailnet", httpBaseUrl: "http://100.101.102.103:3773/" },
@@ -269,6 +336,34 @@ describe("resolveBoundEndpoints", () => {
   });
 });
 
+describe("readIsolatedLinuxBridges", () => {
+  effectIt.effect("finds bridges whose ports never reach a NIC, under any name", () =>
+    Effect.gen(function* () {
+      const fs = yield* FileSystem.FileSystem;
+      const root = yield* fs.makeTempDirectoryScoped({ prefix: "t3-sysfs-" });
+      const dirs = [
+        "eth0/device",
+        "eth1/device",
+        "bond0/lower_eth1",
+        "veth1",
+        "br0/bridge",
+        "br0/brif/eth0",
+        "vmbr0/bridge",
+        "vmbr0/brif/bond0",
+        "fhciowner/bridge",
+        "fhciowner/brif/veth1",
+        "virbr0/bridge",
+      ];
+      for (const dir of dirs) yield* fs.makeDirectory(`${root}/${dir}`, { recursive: true });
+      const names = ["eth0", "bond0", "veth1", "br0", "vmbr0", "fhciowner", "virbr0"];
+      expect([...(yield* readIsolatedLinuxBridges(names, root))].toSorted()).toEqual([
+        "fhciowner",
+        "virbr0",
+      ]);
+    }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
+  );
+});
+
 const TAILSCALE_STATUS_JSON = JSON.stringify({
   Self: { DNSName: "bb-1.tail1234.ts.net.", TailscaleIPs: ["100.64.1.2"] },
 });
@@ -340,13 +435,56 @@ const resolveWithServe = (probeStatus: number) =>
     Effect.provide(
       DirectEndpoints.layer.pipe(
         Layer.provide(
-          Layer.mergeAll(layerServeConfig(), layerTailscaleUp, layerServeProbe(probeStatus)),
+          Layer.mergeAll(
+            layerServeConfig(),
+            layerTailscaleUp,
+            layerServeProbe(probeStatus),
+            NodeFileSystem.layer,
+          ),
         ),
       ),
     ),
   );
 
+describe("DirectEndpoints in this build", () => {
+  effectIt.effect("never reads Tailscale or lists a Serve name, even when Serve is asked for", () =>
+    Effect.gen(function* () {
+      const endpoints = yield* Effect.flatMap(DirectEndpoints.DirectEndpoints, (service) =>
+        service.resolve(),
+      ).pipe(
+        Effect.provide(
+          DirectEndpoints.layer.pipe(
+            Layer.provide(
+              Layer.mergeAll(
+                layerServeConfig(),
+                Layer.succeed(
+                  ChildProcessSpawner.ChildProcessSpawner,
+                  ChildProcessSpawner.make(() => Effect.die("tailscale must not run")),
+                ),
+                Layer.succeed(
+                  HttpClient.HttpClient,
+                  HttpClient.make(() => Effect.die("the Serve name must not be probed")),
+                ),
+                NodeFileSystem.layer,
+              ),
+            ),
+          ),
+        ),
+      );
+      expect(endpoints).toEqual([]);
+    }),
+  );
+});
+
 describe("DirectEndpoints Tailscale Serve", () => {
+  // Upstream's Serve coverage; "DirectEndpoints in this build" covers the shipped policy.
+  beforeEach(() => {
+    policyOverride.cloudServices = true;
+  });
+  afterEach(() => {
+    policyOverride.cloudServices = undefined;
+  });
+
   effectIt.effect("lists the tailnet name once Serve answers for this server", () =>
     Effect.gen(function* () {
       expect(yield* resolveWithServe(200)).toEqual([
@@ -368,6 +506,7 @@ describe("DirectEndpoints Tailscale Serve", () => {
           Effect.provide(
             Layer.mergeAll(
               layerServeConfig("192.168.1.10"),
+              NodeFileSystem.layer,
               layerTailscaleUp,
               Layer.succeed(
                 HttpClient.HttpClient,

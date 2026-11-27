@@ -1,4 +1,6 @@
 import { privateBuildPolicy } from "@t3tools/shared/privateBuildPolicy";
+import { isHomeLanIpv4Address } from "@t3tools/shared/hostClassification";
+import * as HostProcess from "@t3tools/shared/HostProcess";
 import {
   createAdvertisedEndpoint,
   type CreateAdvertisedEndpointInput,
@@ -68,14 +70,30 @@ const normalizeOptionalHost = (value: string | undefined): string | undefined =>
   return normalized && normalized.length > 0 ? normalized : undefined;
 };
 
+// Without cloud services the server serves a home LAN only, so nothing else is worth advertising.
 const isUsableLanIpv4Address = (address: string): boolean =>
-  !address.startsWith("127.") &&
-  !address.startsWith("169.254.") &&
-  !isTailscaleIpv4Address(address);
+  privateBuildPolicy.cloudServices
+    ? !address.startsWith("127.") &&
+      !address.startsWith("169.254.") &&
+      !isTailscaleIpv4Address(address)
+    : isHomeLanIpv4Address(address);
+
+// Hyper-V's Default Switch and WSL adapters hold private addresses only this machine reaches.
+const isHyperVInterface = (name: string): boolean => name.startsWith("vEthernet");
 
 // Private bridges and VM adapters are fallbacks; host bridges can carry the real LAN address.
 const HOST_ONLY_INTERFACE =
   /^(bridge\d|utun|ipsec|ppp|tun|tap|wg|docker|br-|veth|virbr|vmnet|vboxnet|VirtualBox|VMware)/;
+
+// Windows adapter names are free text, so a VPN or overlay adapter is known only by its product.
+const VPN_INTERFACE =
+  /vpn|wireguard|tap-windows|openvpn|zerotier|nordlynx|tailscale|hamachi|wintun|loopback/i;
+
+// A VPN adapter Windows names anything else can hold a private address and enumerate first.
+const WINDOWS_WIRED_OR_WIFI_INTERFACE = /^(ethernet|wi-fi|wlan|wireless)/i;
+
+// VirtualBox and VMware host-only adapters, which Windows may name "Ethernet 2"; the server skips the same.
+const WINDOWS_HOST_ADAPTER_MAC = /^(0a:00:27|00:50:56:c0:00):/i;
 
 const isHttpsEndpointUrl = (value: string): boolean => {
   try {
@@ -88,22 +106,40 @@ const isHttpsEndpointUrl = (value: string): boolean => {
 const resolveLanAdvertisedHost = (
   networkInterfaces: DesktopNetworkInterfaces.NetworkInterfaces,
   explicitHost: string | undefined,
+  platform: NodeJS.Platform,
 ): string | null => {
   const normalizedExplicitHost = normalizeOptionalHost(explicitHost);
   if (normalizedExplicitHost) {
     return normalizedExplicitHost;
   }
 
+  // Without cloud services only a real adapter counts, so there is no tunnel or VM fallback.
   const lanAddresses = Object.entries(networkInterfaces).flatMap(([name, addresses]) =>
-    (addresses ?? [])
-      .filter(
-        (address) =>
-          !address.internal && address.family === "IPv4" && isUsableLanIpv4Address(address.address),
-      )
-      .map((address) => ({ name, address: address.address })),
+    !privateBuildPolicy.cloudServices &&
+    (isHyperVInterface(name) || HOST_ONLY_INTERFACE.test(name) || VPN_INTERFACE.test(name))
+      ? []
+      : (addresses ?? [])
+          .filter(
+            (address) =>
+              !address.internal &&
+              address.family === "IPv4" &&
+              isUsableLanIpv4Address(address.address) &&
+              !(
+                !privateBuildPolicy.cloudServices &&
+                platform === "win32" &&
+                WINDOWS_HOST_ADAPTER_MAC.test(address.mac ?? "")
+              ),
+          )
+          .map((address) => ({ name, address: address.address })),
   );
+  const wiredOrWifi =
+    !privateBuildPolicy.cloudServices && platform === "win32"
+      ? lanAddresses.find(({ name }) => WINDOWS_WIRED_OR_WIFI_INTERFACE.test(name))
+      : undefined;
   const preferred =
-    lanAddresses.find(({ name }) => !HOST_ONLY_INTERFACE.test(name)) ?? lanAddresses[0];
+    wiredOrWifi ??
+    lanAddresses.find(({ name }) => !HOST_ONLY_INTERFACE.test(name)) ??
+    lanAddresses[0];
   return preferred?.address ?? null;
 };
 
@@ -111,14 +147,15 @@ const resolveDesktopServerExposure = (input: {
   readonly mode: DesktopServerExposureMode;
   readonly port: number;
   readonly networkInterfaces: DesktopNetworkInterfaces.NetworkInterfaces;
+  readonly platform: NodeJS.Platform;
   readonly advertisedHostOverride?: string;
 }): ResolvedDesktopServerExposure => {
   const localHttpUrl = `http://${DESKTOP_LOOPBACK_HOST}:${input.port}`;
   const localWsUrl = `ws://${DESKTOP_LOOPBACK_HOST}:${input.port}`;
 
-  if (!privateBuildPolicy.cloudServices || input.mode === "local-only") {
+  if (input.mode === "local-only") {
     return {
-      mode: "local-only",
+      mode: input.mode,
       bindHost: DESKTOP_LOOPBACK_HOST,
       localHttpUrl,
       localWsUrl,
@@ -130,6 +167,7 @@ const resolveDesktopServerExposure = (input: {
   const advertisedHost = resolveLanAdvertisedHost(
     input.networkInterfaces,
     input.advertisedHostOverride,
+    input.platform,
   );
 
   return {
@@ -217,7 +255,9 @@ export class DesktopServerExposureNoNetworkAddressError extends Schema.TaggedErr
   },
 ) {
   override get message(): string {
-    return `No reachable network address is available for desktop network access on port ${this.port}.`;
+    return privateBuildPolicy.cloudServices
+      ? `No reachable network address is available for desktop network access on port ${this.port}.`
+      : "Network access needs a wired or Wi-Fi connection with a private address (such as 192.168.x.x). Tailscale addresses do not count.";
   }
 }
 
@@ -310,7 +350,7 @@ interface ResolvedRuntimeState {
   readonly unavailable: boolean;
 }
 
-const initialRuntimeState = (): RuntimeState =>
+const initialRuntimeState = (platform: NodeJS.Platform): RuntimeState =>
   runtimeStateFromResolvedExposure({
     requestedMode: DesktopAppSettings.DEFAULT_DESKTOP_SETTINGS.serverExposureMode,
     settings: DesktopAppSettings.DEFAULT_DESKTOP_SETTINGS,
@@ -318,6 +358,7 @@ const initialRuntimeState = (): RuntimeState =>
       mode: DesktopAppSettings.DEFAULT_DESKTOP_SETTINGS.serverExposureMode,
       port: 0,
       networkInterfaces: {},
+      platform,
     }),
     port: 0,
   });
@@ -373,6 +414,7 @@ function resolveRuntimeState(input: {
   readonly settings: DesktopAppSettings.DesktopSettings;
   readonly port: number;
   readonly networkInterfaces: DesktopNetworkInterfaces.NetworkInterfaces;
+  readonly platform: NodeJS.Platform;
   readonly advertisedHostOverride: Option.Option<string>;
 }): ResolvedRuntimeState {
   const advertisedHostOverride = Option.getOrUndefined(input.advertisedHostOverride);
@@ -380,22 +422,28 @@ function resolveRuntimeState(input: {
     mode: input.requestedMode,
     port: input.port,
     networkInterfaces: input.networkInterfaces,
+    platform: input.platform,
     ...(advertisedHostOverride ? { advertisedHostOverride } : {}),
   });
-  const unavailable =
-    input.requestedMode === "network-accessible" &&
-    requestedExposure.endpointUrl === null &&
-    !Object.values(input.networkInterfaces).some((addresses) =>
+  // Without cloud services a Tailscale address is not an endpoint, so it cannot stand in for a LAN one.
+  const reachableOverTailscale =
+    privateBuildPolicy.cloudServices &&
+    Object.values(input.networkInterfaces).some((addresses) =>
       addresses?.some(
         (address) =>
           !address.internal && address.family === "IPv4" && isTailscaleIpv4Address(address.address),
       ),
     );
+  const unavailable =
+    input.requestedMode === "network-accessible" &&
+    requestedExposure.endpointUrl === null &&
+    !reachableOverTailscale;
   const exposure = unavailable
     ? resolveDesktopServerExposure({
         mode: "local-only",
         port: input.port,
         networkInterfaces: input.networkInterfaces,
+        platform: input.platform,
         ...(advertisedHostOverride ? { advertisedHostOverride } : {}),
       })
     : requestedExposure;
@@ -417,6 +465,7 @@ const withCurrentAdvertisedHost = (
   state: RuntimeState,
   networkInterfaces: DesktopNetworkInterfaces.NetworkInterfaces,
   advertisedHostOverride: Option.Option<string>,
+  platform: NodeJS.Platform,
 ): RuntimeState => {
   if (state.mode !== "network-accessible") {
     return state;
@@ -426,6 +475,7 @@ const withCurrentAdvertisedHost = (
     mode: state.mode,
     port: state.port,
     networkInterfaces,
+    platform,
     ...(override ? { advertisedHostOverride: override } : {}),
   });
   return {
@@ -466,7 +516,8 @@ export const make = Effect.gen(function* () {
   const childProcessSpawner = yield* ChildProcessSpawner.ChildProcessSpawner;
   const httpClient = yield* HttpClient.HttpClient;
   const desktopSettings = yield* DesktopAppSettings.DesktopAppSettings;
-  const stateRef = yield* Ref.make(initialRuntimeState());
+  const platform = yield* HostProcess.Platform;
+  const stateRef = yield* Ref.make(initialRuntimeState(platform));
   // Serialize read-persist-write changes so stale runtime state cannot overwrite another update.
   const changePermit = yield* Semaphore.make(1);
 
@@ -499,7 +550,12 @@ export const make = Effect.gen(function* () {
   const readCurrentState = (currentNetworkInterfaces: DesktopNetworkInterfaces.NetworkInterfaces) =>
     Ref.get(stateRef).pipe(
       Effect.map((state) =>
-        withCurrentAdvertisedHost(state, currentNetworkInterfaces, config.desktopLanHostOverride),
+        withCurrentAdvertisedHost(
+          state,
+          currentNetworkInterfaces,
+          config.desktopLanHostOverride,
+          platform,
+        ),
       ),
     );
 
@@ -519,6 +575,7 @@ export const make = Effect.gen(function* () {
         settings: withinPolicy(settings),
         port,
         networkInterfaces: currentNetworkInterfaces,
+        platform,
         advertisedHostOverride: config.desktopLanHostOverride,
       });
       yield* Ref.set(stateRef, resolved.state);
@@ -529,7 +586,6 @@ export const make = Effect.gen(function* () {
   const setMode = Effect.fn("desktop.serverExposure.setMode")(function* (
     mode: DesktopServerExposureMode,
   ) {
-    if (!privateBuildPolicy.cloudServices) mode = "local-only";
     yield* Effect.annotateCurrentSpan({ mode });
     const previous = yield* Ref.get(stateRef);
     const currentSettings = yield* desktopSettings.get;
@@ -543,6 +599,7 @@ export const make = Effect.gen(function* () {
       settings: withinPolicy(nextSettings),
       port: previous.port,
       networkInterfaces: currentNetworkInterfaces,
+      platform,
       advertisedHostOverride: config.desktopLanHostOverride,
     });
 
@@ -614,7 +671,10 @@ export const make = Effect.gen(function* () {
     });
 
     // Spawning Mac App Store Tailscale can prompt for TCC access even when exposure is disabled.
-    if (state.mode !== "network-accessible" && !state.tailscaleServeEnabled) {
+    if (
+      !privateBuildPolicy.cloudServices ||
+      (state.mode !== "network-accessible" && !state.tailscaleServeEnabled)
+    ) {
       return coreEndpoints;
     }
 

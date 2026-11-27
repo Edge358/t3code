@@ -1,3 +1,4 @@
+import { isHomeLanIpv4Address } from "@t3tools/shared/hostClassification";
 import { OtlpHeadersFromString, OtlpProtocol } from "@t3tools/shared/observability";
 import { privateBuildPolicy } from "@t3tools/shared/privateBuildPolicy";
 import * as Config from "effect/Config";
@@ -48,8 +49,15 @@ export const DesktopConfig = Config.all({
   devRemoteT3ServerEntryPath: trimmedString("T3CODE_DEV_REMOTE_T3_SERVER_ENTRY_PATH"),
   configuredBackendPort: Config.Port("T3CODE_PORT").pipe(Config.option),
   commitHashOverride: trimmedString("T3CODE_COMMIT_HASH"),
-  desktopLanHostOverride: trimmedString("T3CODE_DESKTOP_LAN_HOST"),
-  desktopHttpsEndpointUrls: commaSeparatedStrings("T3CODE_DESKTOP_HTTPS_ENDPOINTS"),
+  // Without cloud services the environment can name a home-LAN address and no other endpoint.
+  desktopLanHostOverride: trimmedString("T3CODE_DESKTOP_LAN_HOST").pipe(
+    Config.map((host) =>
+      privateBuildPolicy.cloudServices ? host : Option.filter(host, isHomeLanIpv4Address),
+    ),
+  ),
+  desktopHttpsEndpointUrls: commaSeparatedStrings("T3CODE_DESKTOP_HTTPS_ENDPOINTS").pipe(
+    Config.map((urls) => (privateBuildPolicy.cloudServices ? urls : [])),
+  ),
   otlpTracesUrl: trimmedString("T3CODE_OTLP_TRACES_URL"),
   otlpMetricsUrl: trimmedString("T3CODE_OTLP_METRICS_URL"),
   otlpLogsUrl: trimmedString("T3CODE_OTLP_LOGS_URL"),

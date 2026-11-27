@@ -10,8 +10,8 @@ that follow.
 
 ### Privacy and cleanup
 
-- Disable T3 reporting, diagnostic exports, cloud/relay features, and desktop
-  remote exposure.
+- Disable T3 reporting, diagnostic exports, cloud/relay features, and Tailscale.
+  Network access is off until turned on, and then serves private networks only.
 - Block automatic external icons, require consent for remote conversation images,
   and disable app auto-updates and several automatic checks/downloads.
 - Apply provider optional-traffic opt-outs and default old browser captures and
@@ -206,7 +206,12 @@ multiple-model sends. Claude session titles follow T3 thread renames through
 upstream's native-title synchronization; this is not supported for every provider.
 
 Discard also removes an untouched empty draft, even when no composer content has
-been saved. Undo restores the draft and its project association.
+been saved. Undo restores the draft and its project association. Upstream supplies
+this since v0.1.13. A draft with a title is never treated as empty: it is kept across
+restarts and project moves, and New thread starts a fresh draft beside it. Leaving
+the rename field unchanged sets no title, and an empty name returns a draft to its
+automatic title. After a multiple-model send in which every thread started, the
+leftover draft drops its title.
 
 Opening or creating a conversation expands its project without closing other
 projects. An explicitly collapsed project hides all its rows and stays collapsed
@@ -292,18 +297,19 @@ These defaults apply when a saved field is absent, including an older profile
 missing the field. Explicit saved values are not forcibly overwritten. Fixed
 privacy restrictions are a separate mechanism, documented in the privacy review.
 
-| Setting                                                               | Upstream default       | Custom default |
-| --------------------------------------------------------------------- | ---------------------- | -------------- |
-| Project-organized sidebar (`boringSidebarEnabled`)                    | Off                    | On             |
-| Auto-settle inactive threads                                          | After 7 days           | Off (`null`)   |
-| Auto-settle merged threads                                            | On                     | Off            |
-| Continue threads after server restarts                                | On                     | Off            |
-| Delete old browser artifacts                                          | Off                    | After 30 days  |
-| Delete old rotated logs                                               | Off                    | After 30 days  |
-| Provider update checks / model-manifest refresh setting               | On                     | Off            |
-| Right-click menu size (new)                                           | No independent control | 18px           |
-| Read replies aloud / speech address (new)                             | Not present            | Off / blank    |
-| Automatic external media and interactive pages (new local preference) | No consent control     | Off            |
+| Setting                                                                | Upstream default       | Custom default   |
+| ---------------------------------------------------------------------- | ---------------------- | ---------------- |
+| Project-organized sidebar (`boringSidebarEnabled`)                     | Off                    | On               |
+| Auto-settle inactive threads                                           | After 7 days           | Off (`null`)     |
+| Auto-settle merged threads                                             | On                     | Off              |
+| Continue threads after server restarts                                 | On                     | Off              |
+| Delete old browser artifacts                                           | Off                    | After 30 days    |
+| Delete old rotated logs                                                | Off                    | After 30 days    |
+| Provider update checks / model-manifest refresh setting                | On                     | Off              |
+| Reach this machine's local ports from a paired device (preview tunnel) | On                     | Off              |
+| Right-click menu size (new)                                            | No independent control | Follow Interface |
+| Read replies aloud / speech address (new)                              | Not present            | Off / blank      |
+| Automatic external media and interactive pages (new local preference)  | No consent control     | Off              |
 
 Worktree cleanup remains off. Browser-artifact expiry can make old capture links
 stop opening; current logs are kept. These settings do not add conversation or
@@ -425,6 +431,28 @@ instance overrides are applied. The parent environment and ordinary terminal
 launches are unchanged, and the private optional-traffic restrictions still apply.
 This corrects request identification; it does not establish allowance savings.
 
+**Network access.** Since the v0.1.13 update the desktop no longer forces the
+server to this machine only. **Settings → Sharing & access → Network access**
+decides, and it stays Off until turned on in this build; a value saved by stock T3
+Code is ignored. When On, the server listens on the machine's network adapters and
+accepts a connection only when both ends are this machine or a private address
+(10.x, 172.16-31.x, 192.168.x). Tailscale and other shared-range addresses, public
+addresses and IPv6 are refused. The address offered to other devices is a private
+one, preferring an adapter named Ethernet or Wi-Fi and skipping Hyper-V switches,
+VirtualBox and VMware host-only adapters, and adapters named after a VPN product. A
+VPN adapter with an ordinary name can still be offered, and a PC whose address sits
+on a Hyper-V external switch is told no address is available (set
+`T3CODE_DESKTOP_LAN_HOST` to its address). That is any private network the machine
+joins, not one chosen network, and the traffic is plain HTTP: anyone on that network
+can read it.
+A paired device can use the terminal, files and settings as the signed-in Windows
+user. T3 Connect, cloud sign-in, relay and Tailscale Serve stay unavailable, the
+`t3` command refuses `--tailscale`, and reaching this machine's other local ports
+from a paired device (the preview tunnel) is Off by default. The WSL backend
+setting, Off by default, listens inside WSL on every adapter as upstream does.
+Controls for what this build does not have are hidden: Tailscale HTTPS, Guest links,
+and the Update track selector.
+
 Initial provider discovery was restored after disabling it left model/status
 information unchecked. It can contact providers and remains separate from
 periodic checks, optional telemetry, and model-manifest update settings. This
@@ -442,6 +470,11 @@ The star-request popup is suppressed as a personal preference. The change does
 not remove upstream credit or claim authorship of T3 Code.
 
 ### Provider reliability
+
+When Claude's own process exits while the agent waits on background work, upstream
+wakes the agent only if **Continue threads after restarts** is on. With this build's
+Off default the run ends cleanly, nothing restarts by itself, and the agent is told
+about the lost work with the next message.
 
 Claude Stop waits up to ten seconds for the SDK acknowledgement before closing
 the query through the existing shutdown path. Stop and Force stop can also settle
@@ -552,7 +585,10 @@ folders (never the Claude project folder itself, which can hold its `memory`),
 T3 provider logs and rotations (including logs written under the shorter shared
 name that helper threads used before v0.1.8, unless a retained thread also wrote
 there), attachments, thread-bound scheduled tasks,
-terminal history, and owned Git checkpoint refs. It also releases device claims,
+terminal history, agent feedback reports, the thread's own workflow step text, and
+owned Git checkpoint refs, including the ones kept before a rewind. When the
+thread's folder is gone, its refs are removed from the project's repository; when
+that is gone too, the step is skipped so Delete can finish. It also releases device claims,
 without shutting down the devices. Shared resources needed by retained
 conversations are protected. Project files, normal Git branches/tags/commits, and
 GitHub repositories are untouched. Archive, Unarchive, Settle, and project removal
@@ -571,9 +607,17 @@ descendants. Development snapshots must use disposable provider homes and projec
 repositories before starting a server: changing T3 home alone does not isolate
 provider histories or Git refs.
 
+Upstream added its own content purge in v0.1.13. It handles threads deleted another
+way, such as removing a project, and leaves alone every thread this Delete finished.
+A thread removed with its project while its Delete was unfinished is purged by
+upstream's code: its T3 content goes, but its Codex/Claude history files, provider
+logs and checkpoint refs stay. A repository on an unplugged drive counts as gone,
+so its checkpoint refs are left there.
+
 Usage accounting, shared server trace logs, other providers' native histories,
-cloud accounts, backups, old provider homes, and comprehensive client-cache cleanup
-are outside this server-side cleanup. Active clients retain their existing cache
+a workflow run's own records (its input, result, questions and saved values, which
+other steps reuse), cloud accounts, backups, old provider homes, and comprehensive
+client-cache cleanup are outside this server-side cleanup. Active clients retain their existing cache
 removal behavior. Existing database maintenance incrementally returns free pages
 to disk on databases with incremental auto-vacuum enabled; no full VACUUM is added
 after each deletion. This is not secure erase, and removing Git refs does not
@@ -759,8 +803,7 @@ They do not transfer conversations, project folders, accounts, or all settings.
 
 The speech address only works on a machine where that speech queue is running.
 Everything in section 3 (project-organized sidebar, auto-settle off, cleanup after
-30 days, update checks off, 18px right-click menus) is already the default and
-needs no change. Codex/Claude sign-in and project folders are per machine.
+30 days, update checks off) is already the default and needs no change. Codex/Claude sign-in and project folders are per machine.
 
 Set these values in Settings. Copying an entire settings file also carries other
 preferences and the onboarding marker, so it is not part of normal installation.
@@ -801,8 +844,8 @@ pnpm.cmd run dist:desktop:win:x64 --build-version <upstream version>-private.<n>
 
 The Git-ignored `.local` directory contains all persistent private build and
 runtime material. Windows packaging copies the complete `win-unpacked` app along
-with the installer. Its payload check allows 96 loose files instead of upstream's 80:
-upstream's built-in dictation libraries plus this build's extra server chunks produce about 90. Staging runs under `build/desktop-staging` and is removed
+with the installer. Its payload check allows 112 loose files instead of upstream's 80:
+the package holds one compile-cache file per server chunk, and v0.1.13 with this build's extra server chunks produces 104. Staging runs under `build/desktop-staging` and is removed
 automatically unless `--keep-stage` is explicitly requested. Mock output uses
 `.local/builds/mock`; `--output-dir` still overrides the destination.
 
@@ -827,6 +870,12 @@ capturing build logs, do not treat every stderr line as a terminating failure;
 record the process exit code immediately and inspect it alongside the logs.
 The verified workflow uses `$ErrorActionPreference = 'Continue'` for the native
 build invocation and checks `$LASTEXITCODE` afterward.
+
+Upstream translates the app since v0.1.11, and its lint rejects unwrapped wording.
+Custom wording is wrapped the same way and shows in English in every language.
+After changing any wording, regenerate the catalogs (`node node_modules/gt/bin/main.js
+generate` in `apps/web` and `apps/mobile`; it runs offline), and keep upstream's key
+order so the catalogs differ from upstream only by the custom keys.
 
 When updating the upstream base, review conflicts in the private policy and cloud/
 telemetry gates, provider environment/usage helpers, settings defaults, deletion

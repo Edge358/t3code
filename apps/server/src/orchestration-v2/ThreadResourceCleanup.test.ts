@@ -73,7 +73,10 @@ it.effect(
         scopeId: CheckpointScopeId.make("neighbor-scope"),
         ordinalWithinScope: 0,
       });
-      for (const ref of [shared, owned, neighbor]) yield* git(["update-ref", ref, "HEAD"]);
+      // A rewind that could not be undone leaves this snapshot beside the scope's checkpoints.
+      const preRewind = (ref: string) => ref.replace(/ordinal\/\d+$/, "pre-rewind");
+      for (const ref of [shared, owned, neighbor, preRewind(owned), preRewind(neighbor)])
+        yield* git(["update-ref", ref, "HEAD"]);
       for (const threadId of [target, kept, deletedHelper, keptHelper, prefixThread])
         yield* sql`INSERT INTO orchestration_v2_projection_threads
       (thread_id, project_id, title, default_provider, runtime_mode, interaction_mode, created_at, updated_at, payload_json)
@@ -81,6 +84,11 @@ it.effect(
       yield* sql`INSERT INTO orchestration_v2_projection_checkpoint_scopes
       (scope_id, thread_id, node_id, kind, ordinal_within_parent, advances_app_run_count, created_at, payload_json)
       VALUES (${scopeId}, ${target}, 'node', 'root_run', 0, 1, '2026-11-01', ${JSON.stringify({ cwd: directory })})`;
+      // A tracked repository whose folder has since left the project must not block deletion.
+      const removedRepository = NodePath.join(directory, "removed-repository");
+      yield* sql`INSERT INTO orchestration_v2_projection_checkpoint_scopes
+      (scope_id, thread_id, node_id, kind, ordinal_within_parent, advances_app_run_count, created_at, payload_json)
+      VALUES ('removed-repository-scope', ${target}, 'node', 'manual', 1, 0, '2026-11-01', ${JSON.stringify({ cwd: removedRepository, repositoryPath: removedRepository })})`;
       yield* sql`INSERT INTO orchestration_v2_projection_checkpoints
       (checkpoint_id, thread_id, scope_id, node_id, ordinal_within_scope, status, captured_at, payload_json)
       VALUES ('kept-copy', ${kept}, 'neighbor-scope', 'node', 0, 'ready', '2026-11-01', ${JSON.stringify({ ref: shared })})`;
@@ -122,6 +130,8 @@ it.effect(
       assert.include(refs, shared);
       assert.include(refs, neighbor);
       assert.notInclude(refs, owned);
+      assert.notInclude(refs, preRewind(owned));
+      assert.include(refs, preRewind(neighbor));
       assert.equal(
         yield* fs.readFileString(NodePath.join(directory, "keep.txt")),
         "working tree stays intact",
@@ -137,4 +147,79 @@ it.effect(
         "kept helper",
       );
     }).pipe(Effect.provide(base)),
+);
+
+it.effect("a thread whose own folder is gone still finishes its checkpoint cleanup", () =>
+  Effect.gen(function* () {
+    const fs = yield* FileSystem.FileSystem;
+    const sql = yield* SqlClient.SqlClient;
+    const vcs = yield* VcsProcess.VcsProcess;
+    const directory = yield* fs.makeTempDirectoryScoped({ prefix: "t3-resource-gone-" });
+    const repository = NodePath.join(directory, "project");
+    const worktree = NodePath.join(directory, "worktree");
+    yield* fs.makeDirectory(repository);
+    const git = (cwd: string, args: ReadonlyArray<string>) =>
+      vcs.run({ operation: "deletion.fixture", command: "git", cwd, args, timeoutMs: 10_000 });
+    yield* git(repository, ["init"]);
+    yield* git(repository, [
+      "-c",
+      "user.name=Test",
+      "-c",
+      "user.email=test@example.invalid",
+      "commit",
+      "--allow-empty",
+      "-m",
+      "fixture",
+    ]);
+    yield* git(repository, ["worktree", "add", "--detach", worktree]);
+    const inWorktree = ThreadId.make("gone-worktree");
+    const inLostProject = ThreadId.make("gone-project");
+    const owned = yield* checkpointRefForScopeOrdinal({
+      scopeId: CheckpointScopeId.make("gone-worktree-scope"),
+      ordinalWithinScope: 0,
+    });
+    const neighbor = yield* checkpointRefForScopeOrdinal({
+      scopeId: CheckpointScopeId.make("gone-neighbor-scope"),
+      ordinalWithinScope: 0,
+    });
+    yield* git(worktree, ["update-ref", owned, "HEAD"]);
+    yield* git(repository, ["update-ref", neighbor, "HEAD"]);
+    yield* fs.remove(worktree, { recursive: true });
+    yield* sql`INSERT INTO projection_projects
+      (project_id, title, workspace_root, scripts_json, created_at, updated_at)
+      VALUES ('gone-project', 'fixture', ${repository}, '[]', '2026-11-01', '2026-11-01'),
+        ('lost-project', 'fixture', ${NodePath.join(directory, "lost")}, '[]', '2026-11-01', '2026-11-01')`;
+    for (const [threadId, projectId, cwd] of [
+      [inWorktree, "gone-project", worktree],
+      [inLostProject, "lost-project", NodePath.join(directory, "lost")],
+    ] as const) {
+      yield* sql`INSERT INTO orchestration_v2_projection_threads
+        (thread_id, project_id, title, default_provider, runtime_mode, interaction_mode, created_at, updated_at, payload_json)
+        VALUES (${threadId}, ${projectId}, 'fixture', 'codex', 'full-access', 'default', '2026-11-01', '2026-11-01', '{}')`;
+      yield* sql`INSERT INTO orchestration_v2_projection_checkpoint_scopes
+        (scope_id, thread_id, node_id, kind, ordinal_within_parent, advances_app_run_count, created_at, payload_json)
+        VALUES (${`${threadId}-scope`}, ${threadId}, 'node', 'root_run', 0, 1, '2026-11-01', ${JSON.stringify({ cwd })})`;
+    }
+    const cleanupLayer = ThreadResourceCleanup.layer.pipe(
+      Layer.provide(
+        Layer.succeed(ProviderEventLoggers.ProviderEventLoggers, {
+          native: undefined,
+          canonical: undefined,
+        }),
+      ),
+    );
+    const listRefs = git(repository, ["for-each-ref", "--format=%(refname)", "refs/t3/"]).pipe(
+      Effect.map((listing) => listing.stdout),
+    );
+    // A removed worktree's refs stay in its repository, so that is where they are removed.
+    assert.include(yield* listRefs, owned);
+    yield* Effect.gen(function* () {
+      const cleanup = yield* ThreadResourceCleanup.ThreadResourceCleanup;
+      yield* cleanup.cleanupCheckpoints(inWorktree, [inWorktree]);
+      yield* cleanup.cleanupCheckpoints(inLostProject, [inLostProject]);
+    }).pipe(Effect.provide(cleanupLayer));
+    const refs = yield* listRefs;
+    assert.notInclude(refs, owned);
+    assert.include(refs, neighbor);
+  }).pipe(Effect.provide(base)),
 );

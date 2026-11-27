@@ -6,6 +6,7 @@ import {
   isAgentActivityPublishingEnabledValue,
   readAgentActivityPublishingActive,
 } from "./config.ts";
+import { allowedFor } from "./relayTracing.ts";
 import type * as ServerSecretStore from "../auth/ServerSecretStore.ts";
 
 describe("private build cloud restrictions", () => {
@@ -24,6 +25,10 @@ describe("private build cloud restrictions", () => {
       expect(resolveRelayClientTracingConfig({ T3CODE_TELEMETRY_ENABLED: "true" })).toBeNull();
     }),
   );
+  it("reports relay tracing as off to clients whatever the environment asks for", () => {
+    expect(allowedFor({}, undefined)).toBe(false);
+    expect(allowedFor({ CI: "true", T3CODE_TELEMETRY_ENABLED: "true" }, undefined)).toBe(false);
+  });
   it.effect("does not read credentials or publish activity when a saved setting enables it", () =>
     Effect.gen(function* () {
       expect(isAgentActivityPublishingEnabledValue("true")).toBe(false);

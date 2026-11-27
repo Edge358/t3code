@@ -114,7 +114,13 @@ export const planThreadDeletion = Effect.fn("ThreadDeletion.planThreadDeletion")
     },
   });
 
-  if (input.finishHistoryDeletion && historyDeletion?.completedCleanup?.length === 7)
+  // Only a completed deletion is purged with this event. Seven steps recorded under a pending or
+  // failed marker still need the cleanup and purge planned below.
+  if (
+    input.finishHistoryDeletion &&
+    historyDeletion?.status === "complete" &&
+    historyDeletion.completedCleanup?.length === 7
+  )
     return { events, effects };
 
   const activeRuns = projection.runs.filter((run) =>
@@ -297,5 +303,11 @@ export const planThreadDeletion = Effect.fn("ThreadDeletion.planThreadDeletion")
       request: { type: "attachment.cleanup", attachmentIds },
     });
   }
+  effects.push({
+    id: `effect:${command.commandId}:thread-content.purge`,
+    commandId: command.commandId,
+    threadId: command.threadId,
+    request: { type: "thread-content.purge" },
+  });
   return { events, effects };
 });

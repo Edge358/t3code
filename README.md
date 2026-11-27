@@ -1,4 +1,7 @@
-# T3 Code: Edge's custom Windows build
+# Edge's custom Windows build
+
+An unofficial fork based on the T3 Code source code. Not affiliated with or
+endorsed by T3 Tools, Inc.
 
 My personal build of [T3 Code](https://github.com/pingdotgg/t3code), the open-source
 app for running coding agents like Codex and Claude. It adds my own changes for
@@ -19,8 +22,9 @@ shape it to my own workflow.
 
 ## What's different
 
-- **Privacy:** reporting, cloud and remote features, and automatic updates are off.
-  Outside images need your consent.
+- **Privacy:** reporting, cloud features and automatic updates are off. Access from
+  another device on your network is off until you turn it on. Outside images need
+  your consent.
 - **Full delete:** deleting a conversation also deletes it from Codex and Claude Code,
   so it disappears from their apps too.
 - **After deleting** the thread you're viewing, you land on a neutral welcome page.
@@ -35,11 +39,9 @@ Details and reasons: [Custom changes](CUSTOM_CHANGES.md) ·
 
 ## Status
 
-- Source based on T3 Code v0.1.10 with selected upstream security and reliability
-  fixes reviewed on November 17, 2026. It catches up with Theo's releases from time to time.
+- Source based on T3 Code v0.1.13. It catches up with Theo's releases from time to time.
 - Windows only, tested on one machine.
-- Download the Windows installer from
-  [Releases](https://github.com/Edge358/t3code/releases).
+- There is no installer to download right now.
   [Start Here](START_HERE.md) walks you through setup.
 - Problems with this build: open an [issue](https://github.com/Edge358/t3code/issues) here.
   Problems with T3 Code itself go to [Theo's project](https://github.com/pingdotgg/t3code/issues).

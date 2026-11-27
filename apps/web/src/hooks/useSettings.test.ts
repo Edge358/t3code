@@ -285,6 +285,13 @@ describe("persistClientSettingsUpdate", () => {
   });
 });
 
+describe("this build's client defaults", () => {
+  it("ships the project-organized sidebar on, with one-line rows", () => {
+    expect(DEFAULT_CLIENT_SETTINGS.boringSidebarEnabled).toBe(true);
+    expect(DEFAULT_CLIENT_SETTINGS.boringSidebarMultilineRows).toBe(false);
+  });
+});
+
 describe("mergeEnvironmentSettings", () => {
   it("keeps server settlement settings when legacy client data contains retired keys", () => {
     const serverSettings = {

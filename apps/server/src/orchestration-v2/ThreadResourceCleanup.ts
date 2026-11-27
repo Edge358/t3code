@@ -44,47 +44,65 @@ export const layer = Layer.effect(
           const scopes = yield* sql<{
             scope_id: string;
             cwd: string;
-          }>`SELECT scope_id, json_extract(payload_json, '$.cwd') AS cwd
+            repository_path: string | null;
+          }>`SELECT scope_id, json_extract(payload_json, '$.cwd') AS cwd,
+              json_extract(payload_json, '$.repositoryPath') AS repository_path
             FROM orchestration_v2_projection_checkpoint_scopes WHERE thread_id = ${threadId}`;
           const protectedRefs = yield* sql<{
             ref: string;
           }>`SELECT json_extract(c.payload_json, '$.ref') AS ref
             FROM orchestration_v2_projection_checkpoints c JOIN orchestration_v2_projection_threads t ON t.thread_id = c.thread_id
             WHERE t.deleted_at IS NULL AND t.thread_id NOT IN ${sql.in(group)}`;
+          const projectRoot = Effect.gen(function* () {
+            const rows = yield* sql<{ workspace_root: string }>`SELECT p.workspace_root
+              FROM orchestration_v2_projection_threads t
+              JOIN projection_projects p ON p.project_id = t.project_id
+              WHERE t.thread_id = ${threadId}`;
+            const root = rows[0]?.workspace_root;
+            return root !== undefined && (yield* fs.exists(root)) ? root : undefined;
+          });
           for (const scope of scopes) {
             const sharedScope = yield* sql`SELECT 1 FROM orchestration_v2_projection_nodes r
               JOIN orchestration_v2_projection_threads t ON t.thread_id = r.thread_id
               WHERE r.checkpoint_scope_id = ${scope.scope_id} AND t.deleted_at IS NULL AND t.thread_id NOT IN ${sql.in(group)} LIMIT 1`;
             if (sharedScope.length > 0) continue;
-            if (!scope.cwd || !(yield* fs.exists(scope.cwd)))
-              return yield* new ResourceCleanupError({
-                operation: "checkpoints",
+            const present = Boolean(scope.cwd) && (yield* fs.exists(scope.cwd));
+            // A tracked repository can leave the project; its refs left with its folder.
+            if (!present && scope.repository_path !== null) continue;
+            // A removed worktree leaves its refs in the project's repository. Any other missing
+            // folder took its refs along, and failing here would block the delete for good.
+            const cwd = present ? scope.cwd : yield* projectRoot;
+            if (cwd === undefined) {
+              yield* Effect.logInfo("Checkpoint workspace is gone; no refs left to remove", {
                 threadId,
-                cause: "Checkpoint workspace is unavailable.",
+                scopeId: scope.scope_id,
               });
-            if (!(yield* checkpoints.isGitRepository(scope.cwd))) continue;
+              continue;
+            }
+            if (!(yield* checkpoints.isGitRepository(cwd))) continue;
             const baseline = yield* checkpointRefForScopeOrdinal({
               scopeId: CheckpointScopeId.make(scope.scope_id),
               ordinalWithinScope: 0,
             }).pipe(Effect.provideService(Digest.Digest, digest));
-            const prefix = baseline.slice(0, -1);
+            // A scope owns its numbered checkpoints and the snapshot a failed rewind left behind.
+            const scopeRoot = baseline.slice(0, -"ordinal/0".length);
             const listing = yield* vcs.run({
               operation: "ThreadResourceCleanup.listCheckpointRefs",
               command: "git",
-              cwd: scope.cwd,
-              args: ["for-each-ref", "--format=%(refname)", prefix],
+              cwd,
+              args: ["for-each-ref", "--format=%(refname)", scopeRoot],
               timeoutMs: 10_000,
             });
             const refs = listing.stdout
               .split(/\r?\n/)
               .filter(
                 (ref) =>
-                  ref.startsWith(prefix) &&
-                  /^\d+$/.test(ref.slice(prefix.length)) &&
+                  ref.startsWith(scopeRoot) &&
+                  /^(?:ordinal\/\d+|pre-rewind)$/.test(ref.slice(scopeRoot.length)) &&
                   !protectedRefs.some((kept) => kept.ref === ref),
               )
               .map((ref) => CheckpointRef.make(ref));
-            yield* checkpoints.deleteCheckpointRefs({ cwd: scope.cwd, checkpointRefs: refs });
+            yield* checkpoints.deleteCheckpointRefs({ cwd, checkpointRefs: refs });
           }
         },
         Effect.mapError((cause) => new ResourceCleanupError({ operation: "checkpoints", cause })),

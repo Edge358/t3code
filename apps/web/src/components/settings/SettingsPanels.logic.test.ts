@@ -1,6 +1,8 @@
 import { DEFAULT_UNIFIED_SETTINGS } from "@t3tools/contracts";
 import * as Duration from "effect/Duration";
 import { describe, expect, it } from "vite-plus/test";
+import { m } from "~/i18n/messages";
+import { SETTINGS_SEARCH_ITEMS } from "./settingsSearch";
 import {
   autoSettleDaysField,
   type AutoSettleDaysField,
@@ -10,6 +12,7 @@ import {
   editAutoSettleDaysField,
   failAutoSettleDaysField,
   getChangedBrowserSettingLabels,
+  getChangedTypographySettingLabels,
   hasChangedBackgroundActivitySettings,
   syncAutoSettleDaysField,
 } from "./SettingsPanels.logic";
@@ -93,6 +96,30 @@ describe("getChangedBrowserSettingLabels", () => {
         browserCustomSearchUrl: "https://search.example/?q=%s",
       }),
     ).toEqual(["Search engine"]);
+  });
+});
+
+describe("getChangedTypographySettingLabels", () => {
+  it("names each separate size by its settings row title", () => {
+    const rowTitle = (id: string) =>
+      m(SETTINGS_SEARCH_ITEMS.find((item) => item.id === id)?.title ?? "");
+
+    expect(
+      getChangedTypographySettingLabels({
+        ...DEFAULT_UNIFIED_SETTINGS,
+        fontSizeFolder: 20,
+        fontSizeConversation: 20,
+        fontSizeThread: 20,
+        fontSizeContextMenu: 20,
+      }),
+    ).toEqual([
+      rowTitle("folder-font-size"),
+      rowTitle("conversation-font-size"),
+      rowTitle("thread-font-size"),
+      rowTitle("context-menu-size"),
+    ]);
+    expect(rowTitle("thread-font-size")).toBe("Sidebar threads");
+    expect(rowTitle("context-menu-size")).toBe("Right-click menus");
   });
 });
 

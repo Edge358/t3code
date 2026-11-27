@@ -3,7 +3,7 @@ import { describe, expect, it } from "@effect/vitest";
 import * as Effect from "effect/Effect";
 import * as ConfigProvider from "effect/ConfigProvider";
 import * as Analytics from "./AnalyticsService.ts";
-import { getServerOwnersForHome, getTelemetryIdentityForHome } from "./Identify.ts";
+import { getServerOwners, getTelemetryIdentity } from "./Identify.ts";
 
 // Intentionally omit filesystem, identity, HTTP, and crypto services. Any attempt to
 // acquire them fails the test instead of touching the developer's credentials/network.
@@ -20,22 +20,26 @@ describe("private build analytics", () => {
             ConfigProvider.layer(
               ConfigProvider.fromEnvRecord({
                 T3CODE_TELEMETRY_ENABLED: "true",
-                T3CODE_POSTHOG_HOST: "https://collector.invalid",
+                T3CODE_TELEMETRY_HOST: "https://collector.invalid",
               }),
             ),
           ),
         ),
       );
-      yield* withoutIo(service.record("test", { prompt: "synthetic secret" }));
+      // False tells callers such as agent feedback that nothing was queued to send.
+      expect(yield* withoutIo(service.record("test", { prompt: "synthetic secret" }))).toBe(false);
+      expect(
+        yield* withoutIo(service.record("test", { prompt: "synthetic" }, { anonymous: true })),
+      ).toBe(false);
       yield* withoutIo(
-        service.recordOwners([{ source: "openai", ownerId: "synthetic" }], "server"),
+        service.recordOwners([{ source: "connect", ownerId: "synthetic" }], "server"),
       );
       yield* withoutIo(service.flush);
-      expect(yield* withoutIo(getTelemetryIdentityForHome("unused"))).toEqual({
+      expect(yield* withoutIo(getTelemetryIdentity)).toEqual({
         distinctId: null,
         installId: null,
       });
-      expect(yield* withoutIo(getServerOwnersForHome("unused"))).toEqual([]);
+      expect(yield* withoutIo(getServerOwners)).toEqual([]);
     }),
   );
 });

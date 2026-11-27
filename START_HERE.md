@@ -135,10 +135,7 @@ Ctrl+C. Your everyday conversations will happen in T3.
 
 Use the installer for the version you want:
 
-- **This custom Windows build:** download the installer from this fork's
-  [Releases](https://github.com/Edge358/t3code/releases) page. Its
-  name starts with `T3-Code-` and ends with `-x64.exe`. It is for Intel/AMD 64-bit
-  Windows computers. You only need that installer file, not the source-code folder.
+- **This custom Windows build:** there is no installer to download right now.
 - **The standard T3 release from Theo's project:** use the Windows installer from
   the official [T3 Code releases](https://github.com/pingdotgg/t3code/releases).
   Choose the installer matching your computer. That release does not include this
@@ -188,8 +185,7 @@ T3 Code should work the same way, but I have not tested it. You do not need to
 uninstall anything.
 
 1. Close T3 Code.
-2. Download the new installer from
-   [Releases](https://github.com/Edge358/t3code/releases).
+2. Download the new installer, when one is available.
 3. Double-click it. It installs over what you have.
 4. Open T3 Code. Your projects, conversations and settings are still there.
 
@@ -198,7 +194,7 @@ to a newer format that an older version cannot use. If you think you might want 
 go back, copy the `.t3` folder inside your user folder (`C:\Users\YourName\.t3`)
 somewhere safe before you update.
 
-If your regular T3 Code is newer than v0.1.10, do not install this build over it.
+If your regular T3 Code is newer than v0.1.13, do not install this build over it.
 That would be going back.
 
 ## If something does not work

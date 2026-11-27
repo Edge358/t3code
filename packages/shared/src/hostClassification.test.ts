@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vite-plus/test";
 
-import { isPublicFaviconHost } from "./hostClassification.ts";
+import { isHomeLanIpv4Address, isPublicFaviconHost } from "./hostClassification.ts";
 
 describe("isPublicFaviconHost", () => {
   it("treats public hosts as public", () => {
@@ -108,5 +108,68 @@ describe("isPublicFaviconHost", () => {
   it("rejects malformed IPv4 text as a public host", () => {
     expect(isPublicFaviconHost("10.0.0.999")).toBe(true);
     expect(isPublicFaviconHost("10.0.0")).toBe(true);
+  });
+});
+
+describe("isHomeLanIpv4Address", () => {
+  it("accepts the three private LAN ranges at their edges", () => {
+    for (const address of [
+      "10.0.0.0",
+      "10.255.255.255",
+      "172.16.0.1",
+      "172.31.255.254",
+      "192.168.0.1",
+      "192.168.255.255",
+    ]) {
+      expect(isHomeLanIpv4Address(address), address).toBe(true);
+    }
+  });
+
+  it("rejects loopback, link-local, CGNAT, reserved and public addresses", () => {
+    for (const address of [
+      "127.0.0.1",
+      "169.254.10.1",
+      "100.64.0.1",
+      "100.127.255.254",
+      "0.0.0.0",
+      "0.1.2.3",
+      "198.18.0.1",
+      "198.19.255.254",
+      "172.15.255.255",
+      "172.32.0.1",
+      "192.167.1.1",
+      "192.169.1.1",
+      "11.0.0.1",
+      "8.8.8.8",
+      "203.0.113.7",
+    ]) {
+      expect(isHomeLanIpv4Address(address), address).toBe(false);
+    }
+  });
+
+  it("rejects everything that is not a strict dotted quad", () => {
+    for (const address of [
+      // A URL reads this as the public 8.0.0.1.
+      "010.0.0.1",
+      "10.0.0.01",
+      "192.168.1",
+      "192.168.1.1.1",
+      "192.168.1.256",
+      "192.168.1.1.",
+      " 192.168.1.1",
+      "192.168.1.1 ",
+      "[192.168.1.1]",
+      "192.168.1.1:3773",
+      "::ffff:192.168.1.1",
+      "0xc0.168.1.1",
+      "3232235777",
+      "fd00::1",
+      "::1",
+      "localhost",
+      "devbox.local",
+      "",
+    ]) {
+      expect(isHomeLanIpv4Address(address), address).toBe(false);
+    }
   });
 });
